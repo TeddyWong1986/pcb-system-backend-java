@@ -1,0 +1,24 @@
+# 构建上下文只需要源码 + Maven Wrapper + pom。
+# 排除掉体积大或含本机信息的内容，镜像构建更快，也不会把本地凭据带进层里。
+target/
+.idea/
+.vscode/
+*.iml
+*.log
+logs/
+
+# 本地环境与凭据：真实值只能通过运行时环境变量注入
+.env
+.env.*
+application-secret.yml
+application-local-secret.properties
+
+# 与镜像无关的文档与契约工具
+api-integration/
+contracts/
+README.md
+AGENTS.md
+
+.git/
+.gitignore
+.DS_Store

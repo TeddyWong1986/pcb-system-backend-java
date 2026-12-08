@@ -1,0 +1,24 @@
+# 生产 profile：把骨架期关掉的就绪检查恢复回来。
+# readiness 依赖 PostgreSQL 是 BACKEND-DEPLOYMENT.md 的约定（J04 验收其故障行为）。
+#
+# 故意不覆盖 spring.flyway.enabled：默认值（application.yml 的 FLYWAY_ENABLED=false）已经保证
+# API/Worker 不迁移，而 migration 角色会自动追加 migration profile 把开关打开。
+# 在这里写死 false 会让「migration 角色 + prod 配置」的组合静默跳过迁移。
+management:
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      group:
+        # 生产 readiness = 进程可服务 + 数据库可达；数据库不可达时摘流量而不是报「就绪」。
+        readiness:
+          include: readinessState,db
+  health:
+    db:
+      enabled: true
+    redis:
+      enabled: true
+
+logging:
+  level:
+    com.pcb.leadintelligence: INFO

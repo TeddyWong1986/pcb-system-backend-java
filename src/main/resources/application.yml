@@ -1,0 +1,155 @@
+spring:
+  application:
+    name: pcb-lead-intelligence
+  main:
+    # Worker 是非 Web 进程，需要常驻；API 与迁移进程使用默认值。
+    keep-alive: ${APP_KEEP_ALIVE:false}
+    banner-mode: off
+  jackson:
+    time-zone: UTC
+    default-property-inclusion: non_null
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/pcb}
+    username: ${DB_USERNAME:pcb}
+    password: ${DB_PASSWORD:}
+    hikari:
+      pool-name: ${DB_POOL_NAME:pcb}
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: ${DB_POOL_CONNECTION_TIMEOUT_MS:3000}
+      validation-timeout: 2000
+      max-lifetime: 1800000
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+      connect-timeout: 2s
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    listener:
+      # 监听器只在 Worker 角色启动，避免 API 进程抢占消费。
+      auto-startup: ${KAFKA_LISTENER_AUTO_STARTUP:false}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:pcb-api}
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+  tomcat:
+    threads:
+      max: ${SERVER_MAX_THREADS:200}
+      min-spare: ${SERVER_MIN_SPARE_THREADS:10}
+    max-connections: ${SERVER_MAX_CONNECTIONS:8192}
+    accept-count: ${SERVER_ACCEPT_COUNT:100}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+    # 与 contracts/openapi/pcb-v1.yaml 的 3.0.3 对齐：3.1 取消了 nullable，
+    # 生成的客户端类型会从 “string 或 null” 退化为 “string”。
+    version: openapi_3_0
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+  default-produces-media-type: application/json
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    default-statement-timeout: ${DB_STATEMENT_TIMEOUT_SECONDS:30}
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id
+
+app:
+  role: ${APP_ROLE:api}
+  # 认证默认值对齐 api-integration/API-CONTRACT.md §2 与 M1-CONTRACT-FREEZE.md D-M1-27。
+  # 所有值都可以用环境变量覆盖：生产部署不应要求改打包进 jar 的配置文件。
+  auth:
+    issuer: ${AUTH_JWT_ISSUER:pcb-lead-intelligence}
+    audience: ${AUTH_JWT_AUDIENCE:pcb-api}
+    # 只有确认前面有反向代理时才打开；默认按 remoteAddr 计数。
+    trust-forwarded-for: ${AUTH_TRUST_FORWARDED_FOR:false}
+    access-token:
+      ttl: ${AUTH_ACCESS_TTL:10m}
+    refresh:
+      idle-ttl: ${AUTH_REFRESH_IDLE_TTL:7d}
+      absolute-ttl: ${AUTH_REFRESH_ABSOLUTE_TTL:30d}
+      race-window: ${AUTH_REFRESH_RACE_WINDOW:30s}
+      cookie-name: ${AUTH_REFRESH_COOKIE_NAME:pcb_refresh}
+    jwt:
+      # PEM 或裸 Base64；换行写成 \n。留空时本地会生成临时密钥对（见 AuthKeyProvider）。
+      private-key: ${AUTH_JWT_PRIVATE_KEY:}
+      public-key: ${AUTH_JWT_PUBLIC_KEY:}
+      key-id: ${AUTH_JWT_KEY_ID:k1}
+      require-configured-key: ${AUTH_JWT_REQUIRE_CONFIGURED_KEY:false}
+    cookies:
+      secure: ${AUTH_COOKIE_SECURE:true}
+      same-site: ${AUTH_COOKIE_SAME_SITE:Strict}
+      path: ${AUTH_COOKIE_PATH:/api/v1/auth}
+    csrf:
+      header-name: X-CSRF-Token
+      cookie-name: ${AUTH_CSRF_COOKIE_NAME:pcb_csrf}
+      token-ttl: ${AUTH_CSRF_TTL:2h}
+      allowed-origins: ${AUTH_ALLOWED_ORIGINS:}
+    login-limit:
+      enabled: ${AUTH_LOGIN_LIMIT_ENABLED:true}
+      max-attempts: ${AUTH_LOGIN_MAX_ATTEMPTS:5}
+      window: ${AUTH_LOGIN_WINDOW:15m}
+      block: ${AUTH_LOGIN_BLOCK:15m}
+  openapi:
+    title: PCB Lead Intelligence API
+    version: 0.1.0
+    description: 契约见 api-integration/API-CONTRACT.md 与 backend-java/contracts/openapi/
+
+info:
+  app:
+    name: ${spring.application.name}
+    role: ${app.role:api}
+
+logging:
+  level:
+    root: INFO
+    com.pcb.leadintelligence: INFO
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{40} [role=%X{appRole:-} req=%X{requestId:-}] - %msg%n"

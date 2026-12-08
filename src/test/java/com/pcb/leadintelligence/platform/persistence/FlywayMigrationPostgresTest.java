@@ -1,0 +1,339 @@
+package com.pcb.leadintelligence.platform.persistence;
+
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Q-02 迁移子项：真实 PostgreSQL 干净库执行迁移、二次启动验证、约束证据。
+ *
+ * <p>运行方式：
+ * <ul>
+ *   <li>外部实例：{@code -Dpcb.test.postgres.url=jdbc:postgresql://host:5432/postgres}</li>
+ *   <li>Testcontainers：{@code docker} 可用时自动拉起 postgres:16-alpine</li>
+ * </ul>
+ */
+@SpringBootTest
+class FlywayMigrationPostgresTest {
+
+    private static final String DB_NAME = "pcb_j03_flyway_" + System.nanoTime();
+
+    @BeforeAll
+    static void createDatabase() throws Exception {
+        TestPostgres.start();
+        TestPostgres.createDatabase(DB_NAME);
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", () -> TestPostgres.urlFor(DB_NAME));
+        registry.add("spring.datasource.username", TestPostgres::username);
+        registry.add("spring.datasource.password", TestPostgres::password);
+        registry.add("spring.flyway.enabled", () -> "true");
+    }
+
+    @Autowired
+    private Flyway flyway;
+
+    @Test
+    void cleanDatabaseAppliesV1AndSecondStartupAppliesNothing() throws Exception {
+        // 上下文启动即完成干净库迁移（Flyway 在 DataSource 初始化时执行）。
+        assertThat(tableExists("companies")).isTrue();
+        assertThat(tableExists("contacts")).isTrue();
+        assertThat(tableExists("audit_events")).isTrue();
+        assertThat(tableExists("idempotency_records")).isTrue();
+        // V2（J05）：Owner 账号、会话与 refresh 留档。
+        assertThat(tableExists("users")).isTrue();
+        assertThat(tableExists("auth_sessions")).isTrue();
+        assertThat(tableExists("auth_refresh_history")).isTrue();
+        // V3（J06）：公司扩展列与来源表。
+        assertThat(tableExists("company_sources")).isTrue();
+        assertThat(columnExists("companies", "region")).isTrue();
+        assertThat(columnExists("companies", "revenue_period")).isTrue();
+        assertThat(columnExists("companies", "email")).isTrue();
+        assertThat(columnExists("companies", "archived_by")).isTrue();
+        assertThat(columnExists("companies", "last_contact_at")).isTrue();
+        assertThat(columnExists("companies", "merged_into")).isTrue();
+        assertThat(columnExists("companies", "completeness")).isTrue();
+        // V4（J07）：联系人来源/归档人列与导入批次表。
+        assertThat(tableExists("contact_import_batches")).isTrue();
+        assertThat(columnExists("contacts", "source")).isTrue();
+        assertThat(columnExists("contacts", "source_url")).isTrue();
+        assertThat(columnExists("contacts", "archived_by")).isTrue();
+
+        List<String> history = migrationHistory();
+        // Flyway 把迁移描述中的下划线规范化为空格：1 / root and core tables。
+        assertThat(history).anyMatch(entry -> entry.startsWith("1\t") && entry.contains("root and core tables"));
+        assertThat(history).anyMatch(entry -> entry.startsWith("2\t") && entry.contains("owner accounts and sessions"));
+        assertThat(history).anyMatch(entry -> entry.startsWith("3\t") && entry.contains("crm tables"));
+        assertThat(history).anyMatch(entry -> entry.startsWith("4\t") && entry.contains("contact crm tables"));
+
+        // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
+        int applied = flyway.migrate().migrationsExecuted;
+        assertThat(applied).isZero();
+        assertThat(migrationHistory()).hasSize(4);
+    }
+
+    @Test
+    void checkConstraintRejectsUnknownUserRole() throws Exception {
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO users (id, owner_id, email, normalized_email, password_hash, role, state)"
+                        + " VALUES (9401, 9401, 'a@b.test', 'a@b.test', 'h', 'ADMIN', 'active')"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("ck_users_role");
+    }
+
+    @Test
+    void uniqueConstraintRejectsDuplicateNormalizedEmail() throws Exception {
+        exec("INSERT INTO users (id, owner_id, email, normalized_email, password_hash, role, state)"
+                + " VALUES (9410, 9410, 'dup@b.test', 'dup@b.test', 'h', 'OWNER', 'active')");
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO users (id, owner_id, email, normalized_email, password_hash, role, state)"
+                        + " VALUES (9411, 9411, 'DUP@b.test', 'dup@b.test', 'h', 'OWNER', 'active')"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_users_normalized_email");
+    }
+
+    @Test
+    void foreignKeyRejectsSessionForUnknownUser() throws Exception {
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO auth_sessions (id, user_id, owner_id, refresh_digest, state, idle_expires_at,"
+                        + " absolute_expires_at)"
+                        + " VALUES ('s-orphan', 999999, 1, repeat('a', 64), 'active', now(), now() + interval '1 day')"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("auth_sessions_user_id_fkey");
+    }
+
+    @Test
+    void uniqueConstraintRejectsDuplicateRefreshDigest() throws Exception {
+        exec("INSERT INTO users (id, owner_id, email, normalized_email, password_hash, role, state)"
+                + " VALUES (9420, 9420, 's@b.test', 's@b.test', 'h', 'OWNER', 'active')");
+        exec("INSERT INTO auth_sessions (id, user_id, owner_id, refresh_digest, state, idle_expires_at,"
+                + " absolute_expires_at)"
+                + " VALUES ('s-dup-1', 9420, 9420, repeat('b', 64), 'active', now(), now() + interval '1 day')");
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO auth_sessions (id, user_id, owner_id, refresh_digest, state, idle_expires_at,"
+                        + " absolute_expires_at)"
+                        + " VALUES ('s-dup-2', 9420, 9420, repeat('b', 64), 'active', now(), now() + interval '1 day')"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_auth_sessions_refresh_digest");
+    }
+
+    @Test
+    void uniqueConstraintRejectsDuplicateOwnerDomain() throws Exception {
+        insertCompany(1L, "acme.com", "Acme One");
+        assertThatThrownBy(() -> insertCompany(1L, "acme.com", "Acme Two"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_companies_owner_domain");
+    }
+
+    @Test
+    void uniqueConstraintAllowsSameDomainAcrossOwners() throws Exception {
+        insertCompany(1L, "shared.com", "Owner One Co");
+        insertCompany(2L, "shared.com", "Owner Two Co");
+        // 本测试与同类的其他用例共享数据库，按域名计数避免相互污染。
+        assertThat(countByDomain("shared.com")).isEqualTo(2);
+    }
+
+    @Test
+    void foreignKeyRejectsContactForUnknownCompany() throws Exception {
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO contacts (id, owner_id, company_id, full_name) VALUES (9201, 1, 999999, 'nobody')"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("fk_contacts_company");
+    }
+
+    @Test
+    void checkConstraintRejectsUnknownIdempotencyStatus() throws Exception {        assertThatThrownBy(() -> exec(
+                "INSERT INTO idempotency_records (id, owner_id, operation_id, idempotency_key, method, path,"
+                        + " request_fingerprint, status, expires_at)"
+                        + " VALUES (9301, 1, 'company.create', 'k', 'POST', '/api/v1/companies',"
+                        + " 'f' || 'f', 'BOGUS', now())"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("ck_idempotency_status");
+    }
+
+    @Test
+    void scopeUniqueConstraintRejectsDuplicateScope() throws Exception {
+        exec("INSERT INTO idempotency_records (id, owner_id, operation_id, idempotency_key, method, path,"
+                + " request_fingerprint, status, expires_at)"
+                + " VALUES (9302, 1, 'company.create', 'dup', 'POST', '/api/v1/companies',"
+                + " 'aaaa', 'COMPLETED', now())");
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO idempotency_records (id, owner_id, operation_id, idempotency_key, method, path,"
+                        + " request_fingerprint, status, expires_at)"
+                        + " VALUES (9303, 1, 'company.create', 'dup', 'POST', '/api/v1/companies',"
+                        + " 'bbbb', 'IN_PROGRESS', now())"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_idempotency_scope");
+    }
+
+    // ---- V4（J07）：联系人邮箱唯一性口径与枚举约束 ---------------------------
+
+    @Test
+    void contactEmailIsUniqueWithinCompanyOnly() throws Exception {
+        long companyA = insertCompanyReturningId(3L, "v4-a.com", "V4 A");
+        long companyB = insertCompanyReturningId(3L, "v4-b.com", "V4 B");
+        insertContact(9501, 3L, companyA, "same@v4.test");
+        // 同公司同邮箱（大小写不同）→ 部分唯一索引拒绝。
+        assertThatThrownBy(() -> insertContact(9502, 3L, companyA, "SAME@v4.test"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_contacts_company_email_active");
+        // 跨公司同邮箱是合法业务场景（D-M1-22）。
+        insertContact(9503, 3L, companyB, "same@v4.test");
+        assertThat(countContactsByEmail("same@v4.test")).isEqualTo(2);
+    }
+
+    @Test
+    void archivedContactReleasesEmailSlot() throws Exception {
+        long company = insertCompanyReturningId(4L, "v4-arch.com", "V4 Arch");
+        insertContact(9511, 4L, company, "freed@v4.test");
+        exec("UPDATE contacts SET archived_at = now() WHERE id = 9511");
+        // 归档行不占位，同一邮箱可再次录入（与 Service 的 ensureEmailAvailable 口径一致）。
+        insertContact(9512, 4L, company, "freed@v4.test");
+        assertThat(countContactsByEmail("freed@v4.test")).isEqualTo(2);
+    }
+
+    @Test
+    void checkConstraintRejectsUnknownContactSource() throws Exception {
+        long company = insertCompanyReturningId(5L, "v4-src.com", "V4 Src");
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO contacts (id, owner_id, company_id, full_name, source, version)"
+                        + " VALUES (9521, 5, " + company + ", 'Bad Source', 'CARRIER_PIGEON', 1)"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("ck_contacts_source");
+    }
+
+    @Test
+    void checkConstraintRejectsUnknownContactEmailStatus() throws Exception {
+        long company = insertCompanyReturningId(6L, "v4-mail.com", "V4 Mail");
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO contacts (id, owner_id, company_id, full_name, email, email_status, version)"
+                        + " VALUES (9531, 6, " + company + ", 'Bad Status', 'x@v4.test', 'MAYBE', 1)"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("ck_contacts_email_status");
+    }
+
+    @Test
+    void checkConstraintRejectsNonLinkedinUrl() throws Exception {
+        long company = insertCompanyReturningId(7L, "v4-li.com", "V4 Li");
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO contacts (id, owner_id, company_id, full_name, linkedin_url, version)"
+                        + " VALUES (9541, 7, " + company + ", 'Bad Link', 'https://facebook.com/x', 1)"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("ck_contacts_linkedin_url");
+    }
+
+    @Test
+    void checkConstraintRejectsUnknownImportBatchStatus() throws Exception {
+        assertThatThrownBy(() -> exec(
+                "INSERT INTO contact_import_batches (id, owner_id, file_name, source, license, status)"
+                        + " VALUES (9551, 1, 'x.csv', 'CSV_IMPORT', 'x', 'PARTIAL')"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("ck_contact_import_batches_status");
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    private boolean tableExists(String table) throws SQLException {
+        try (Connection connection = connection();
+             ResultSet rs = connection.getMetaData().getTables(null, null, table, new String[]{"TABLE"})) {
+            return rs.next();
+        }
+    }
+
+    private boolean columnExists(String table, String column) throws SQLException {
+        try (Connection connection = connection();
+             ResultSet rs = connection.getMetaData().getColumns(null, null, table, column)) {
+            return rs.next();
+        }
+    }
+
+    private List<String> migrationHistory() throws SQLException {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT version || '\t' || description FROM flyway_schema_history ORDER BY installed_rank")) {
+            List<String> versions = new java.util.ArrayList<>();
+            while (rs.next()) {
+                versions.add(rs.getString(1));
+            }
+            return versions;
+        }
+    }
+
+    private int countByDomain(String domain) throws Exception {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*) FROM companies WHERE domain = '" + domain + "'")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    private int countContactsByEmail(String email) throws Exception {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COUNT(*) FROM contacts WHERE lower(email) = lower('" + email + "')")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    private void insertCompany(long ownerId, String domain, String name) throws Exception {
+        exec("INSERT INTO companies (id, owner_id, company_name, domain, state, version)"
+                + " VALUES (" + nextId() + ", " + ownerId + ", '" + name + "', '" + domain + "', 'active', 0)");
+    }
+
+    /** 插入公司并返回其主键，供联系人用例建立外键关系。 */
+    private long insertCompanyReturningId(long ownerId, String domain, String name) throws Exception {
+        long id = nextId();
+        exec("INSERT INTO companies (id, owner_id, company_name, domain, state, version)"
+                + " VALUES (" + id + ", " + ownerId + ", '" + name + "', '" + domain + "', 'active', 0)");
+        return id;
+    }
+
+    private void insertContact(long id, long ownerId, long companyId, String email) throws Exception {
+        exec("INSERT INTO contacts (id, owner_id, company_id, full_name, email, email_status, source, version)"
+                + " VALUES (" + id + ", " + ownerId + ", " + companyId + ", 'Seed Contact', "
+                + (email == null ? "NULL" : "'" + email + "'") + ", "
+                + (email == null ? "NULL" : "'UNVERIFIED'") + ", 'MANUAL', 1)");
+    }
+
+    private long nextId() throws SQLException {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COALESCE(MAX(id), 0) + 1 FROM companies")) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    private void exec(String sql) throws Exception {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+
+    private Connection connection() throws SQLException {
+        return DriverManager.getConnection(TestPostgres.urlFor(DB_NAME), TestPostgres.username, TestPostgres.password);
+    }
+}

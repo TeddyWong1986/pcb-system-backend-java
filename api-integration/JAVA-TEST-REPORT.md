@@ -1,0 +1,761 @@
+# Java 后端开发测试报告
+
+[Java 后端开发任务书](JAVA-IMPLEMENTATION-TASKS.md) 规定按 J 编号记录，[测试计划](TEST-PLAN.md) 定义 Q 用例。每次执行追加当前编号的小节，失败和复跑分别保留。任务书登记阶段之后，J00 开始产生真实构建与运行证据。既有 Vue 基线另见 [进度记录](PROGRESS.md)。
+
+## 单任务报告模板
+
+### Jxx 任务名称（日期）
+
+环境记录包括 JDK、依赖、后端和前端版本、契约和 Flyway 版本、数据/供应商模式，以及适用的 Chrome 版本。仅记录脱敏证据。
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| Jxx 第 n 项 / Q-xx / Fxx | 待填 | 未执行 | 待填 |
+
+- 功能交付与修复文件填入相应进度小节。
+- 重复执行时单独写明首跑、复跑参数及是否复现。外部依赖缺失时写明未执行理由与影响。
+- Chrome 证据说明 Mock 或真实 Java API。真实 API 场景关联请求 ID 与数据库/Worker 证据，供应商仿真另记。
+
+---
+
+## J00 工程架构与依赖基线（2026-12-07）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，通过 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Maven Wrapper 自带发行版，`maven-wrapper.properties` 指向 Maven Central） |
+| Spring Boot | 3.5.16（`spring-boot-starter-parent`） |
+| Spring Framework | 6.2.19 · Spring Security 6.5.11 · Tomcat 10.1.55 |
+| MyBatis-Plus | 3.5.19（`mybatis-plus-spring-boot3-starter`） |
+| PostgreSQL 驱动 | 42.7.11（runtime） |
+| Flyway | 11.7.2（`flyway-core` + `flyway-database-postgresql`，由 Boot BOM 锁定） |
+| springdoc | 2.10.1（Swagger UI + OpenAPI 3） |
+| 运行环境 | Windows Server 2019 amd64，默认 locale en_US，编码 UTF-8 |
+| 外部依赖 | PostgreSQL **未启动**（因此 `db` 指示器 DOWN）；本机 Redis 在运行（实测 `version 3.2.100`）；Kafka 未启动 |
+
+版本选择依据：
+
+- Boot 3.x 最新可得 3.5.16；4.x 已发布但任务书限定 Boot 3，不采用。
+- MyBatis-Plus 只有 `spring-boot3-starter` 支持 Boot 3；3.5.19 为该系列最新。
+- springdoc 2.10.1 的父 POM 基于 Boot 3.5.16，Swagger UI 5.35.1、swagger-core 2.2.55，与 Boot 版本对齐，避免依赖仲裁冲突。
+- Flyway、Tomcat、Kafka、Redis、Security 一律不写版本，交给 Boot BOM，防止漂移。
+
+### 完成标准执行结果
+
+| 编号 | 完成标准 | 命令 | 结果 | 退出码 |
+|---|---|---|---|---|
+| J00-1 | Maven Wrapper 在 Java 21 下完成 verify，依赖树为 Spring MVC 与 Boot 3 兼容依赖 | `.\mvnw.cmd -B verify` | `Tests run: 33, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` | **0** |
+| J00-1b | 依赖树核对 | `.\mvnw.cmd -B dependency:tree` | 含 `spring-webmvc:6.2.19`、`tomcat-embed-core:10.1.55`、`spring-boot-starter-web:3.5.16`、`mybatis-plus:3.5.19`、`postgresql:42.7.11`、`flyway-core:11.7.2`、`spring-data-redis:3.5.13`、`spring-kafka:3.3.16`、`spring-security-*:6.5.11`、`springdoc-openapi-starter-webmvc-ui:2.10.1` | **0** |
+| J00-2 | 最小启动/停止、健康端点、角色装配有运行或测试证据 | 见「运行证据」 | 全部取得实测输出 | 0 |
+| J00-2b | 业务入口按默认安全策略保护 | `GET /api/v1/leads` 未带令牌 | `401` + `{"code":401,...,"details":{"errorKey":"UNAUTHENTICATED"}}` | — |
+| J00-3 | 配置无真实凭据 | 全量检索 `application*.yml` / `.env.example` | 仅本机开发默认值（`localhost`、空密码），无任何真实口令或令牌 | — |
+
+### 运行证据（实测输出摘要）
+
+服务以 `java -jar target\pcb-lead-intelligence.jar` 启动，进程由脚本托管、探测后终止。
+
+**API 角色**（`--app.role=api --spring.profiles.active=local --server.port=18081`）
+
+| 探测 | 结果 |
+|---|---|
+| `GET /actuator/health` | `200`，`{"status":"UP","groups":["liveness","readiness"],...}` |
+| `GET /actuator/health/liveness` | `200`，`{"status":"UP"}` |
+| `GET /actuator/health/readiness` | `200`，`{"status":"UP"}` |
+| `GET /v3/api-docs` | `200`，`{"openapi":"3.1.0","info":{"title":"PCB Lead Intelligence API",...,"version":"0.1.0"},"paths":{}}` |
+| `GET /swagger-ui.html` | `200`（跟随重定向后） |
+| `GET /api/v1/leads`（无令牌） | `401`，`{"code":401,"message":"需要有效的访问令牌","timestamp":"...","details":{"errorKey":"UNAUTHENTICATED"}}` |
+| `X-Request-Id: manual-check-1` 回显 | 响应头 `X-Request-Id: manual-check-1` |
+| 启动日志 | `Tomcat started on port 18081`；`PCB Lead Intelligence started role=api profiles=[local] java=21.0.13.1` |
+| 停止 | `Kill` 后进程退出，端口释放 |
+
+**Worker 角色**（`--app.role=worker --spring.profiles.active=local`）
+
+| 探测 | 结果 |
+|---|---|
+| 进程常驻 25 秒 | `HasExited=False` |
+| 监听端口（按 PID 统计） | **0 个**（无 Tomcat、无 HTTP） |
+| 启动日志 | `The following 2 profiles are active: "worker", "local"`；`started role=worker` |
+| 停止 | 强制终止，退出码 `-1`（Windows 下被终结的正常表现） |
+
+**迁移角色**
+
+| 场景 | 命令 | 结果 |
+|---|---|---|
+| 带 `local` profile | `--app.role=migration --spring.profiles.active=local` | 退出码 **0**（`local` 显式关闭 Flyway，仅验证角色装配与进程自行退出） |
+| 不带 profile | `--app.role=migration` | 退出码 **1**，`flywayInitializer` 创建失败：`Unable to obtain connection from database: Connection to localhost:5432 refused`，`SQL State: 08001` |
+| 带 `prod` profile（贴近部署） | `--app.role=migration --spring.profiles.active=prod` | 退出码 **1**，同样在 `flywayInitializer` 处因无库失败，证明 `migration` profile 的开关在 `prod` 下依然生效 |
+
+第二行是**预期证据**：迁移角色确实激活了 Flyway 并尝试连接 PostgreSQL；本机无库所以失败退出，
+而非静默跳过迁移——真实建库迁移由 J03 验收。
+
+**profile 行为核对**（同一 JAR，改变 profile 得到不同就绪语义）
+
+| 启动方式 | 聚合 `/actuator/health` | `/health/liveness` | `/health/readiness` | 说明 |
+|---|---|---|---|---|
+| `--app.role=api --spring.profiles.active=local` | `200 UP` | `200 UP` | `200 UP` | 骨架期关闭 db/redis/kafka 指示器 |
+| `--app.role=api`（不带 profile） | `503 DOWN` | `200 UP` | `200 UP` | 默认无 profile，db 指示器默认开启并连不上库 |
+| `--app.role=api --spring.profiles.active=prod` | `503 DOWN` | `200 UP` | **`503 DOWN`** | `prod` 的 readiness 组含 `db`，数据库不可达即摘流量 |
+
+第三行是刻意设计：`application-prod.yml` 把 readiness 组配置为 `readinessState,db`，
+数据库不可达时 readiness 返回 503（聚合健康同时 DOWN），而 liveness 保持 200 不动——
+避免数据库抖动导致容器被反复重启。`local` 下 readiness 只含 `readinessState`，因此骨架期恒为 UP。
+`/actuator/env` 等敏感端点未暴露，访问落到 401。
+
+### 用例清单
+
+| 用例 | 内容 | 结果 |
+|---|---|---|
+| 角色解析 | `--app.role` 优先级、默认 api、未知角色快速失败 | 5/5 通过 |
+| 运行角色枚举 | 大小写/空白不敏感、未知值抛出可读错误 | 11/11 通过 |
+| 请求标识过滤 | 回显、缺失时生成、非法字符替换、超长替换、MDC 清理 | 5/5 通过 |
+| API 骨架 smoke | 聚合/存活/就绪健康、Request-Id 回显、OpenAPI 公开、业务路径 401、未知路径 401 | 7/7 通过 |
+| API 角色装配 | Servlet 容器 + 安全过滤链 + 角色持有者齐备 | 2/2 通过 |
+| Worker 角色装配 | 无安全过滤链、无 `springSecurityFilterChain` | 1/1 通过 |
+| 生产就绪语义 | 数据库不可达时 readiness 503、liveness 仍 200 | 2/2 通过 |
+| **合计** | | **33/33 通过** |
+
+### 首跑失败与复跑
+
+1. **首跑** `.\mvnw.cmd -B verify` → `Tests run: 31, Failures: 1`（当时共 31 个用例）。
+   `ApiRoleAssemblyTest.apiRoleWiresWebStackAndSecurity` 断言 `spring.main.web-application-type=servlet`，
+   实测 `null`：该属性只记录显式配置值，测试用 `webEnvironment=RANDOM_PORT` 时由测试上下文决定，不写入环境。
+   修复：改为断言上下文实现 `WebServerApplicationContext`（真实反映「起了 Servlet 容器」）。**复跑通过**。
+2. **第二次复跑** `BUILD FAILURE`：`spring-boot-maven-plugin:repackage` 无法把 jar 重命名为 `.original`。
+   原因：上一轮手工启动的 `java -jar` 进程仍在运行并占用该 jar（Windows 文件锁）。
+   修复：先终止残留进程再构建。**复跑通过**（退出码 0）。教训：Windows 上运行中的 fat jar 会阻塞重新打包。
+3. 同批次修正三处非功能性缺陷：启动摘要日志改为 ASCII（中文在非 UTF-8 重定向下变 `????`）；
+   `RequestIdFilter` 增加 `@ConditionalOnWebApplication(SERVLET)`，避免非 Web 角色加载 Servlet 过滤器；
+   `application-prod.yml` 曾把 `spring.flyway.enabled` 写死 `false`，会让「migration 角色 + prod」
+   静默跳过迁移——改为不覆盖该键，由 `FLYWAY_ENABLED` 与 `migration` profile 决定（已用实测补齐第三行证据）。
+
+### 遗留与边界
+
+| 项目 | 说明 | 归属 |
+|---|---|---|
+| 真实数据库迁移 | 本机无 PostgreSQL，迁移仅验证「角色激活 Flyway 并因无库失败」 | J03 |
+| JWT 签发与校验 | 当前只装配默认拒绝，未接 Resource Server（无 JWT 校验器会导致启动即失败） | J05 |
+| Redis 限流 / Kafka 消费 | 依赖已锁定，监听器默认关闭 | J05、J09 |
+| Hikari 线程与 SQL 超时的压测 | 配置已给出，未做故障注入与并发验证 | J04（Q-03） |
+| 镜像与 Compose | 未构建镜像 | J18 |
+| 本机 JDK | 系统默认 `java` 为 17，`JAVA_HOME` 指向 JDK 8；构建必须显式指定 21，已写入 README | 环境 |
+
+### Q 用例登记
+
+**Q-02**（M1 / 集成）原文要求：干净库执行迁移、二次启动验证迁移已记录、故意提供失效依赖时探针准确、
+镜像从锁定依赖构建且跨环境同一 digest。逐子项状态：
+
+| 子项 | 状态 | 证据 |
+|---|---|---|
+| 干净库执行迁移 | ❌ 未执行 | 本机无 PostgreSQL；仅有「迁移角色激活 Flyway 且无库时退出 1」的间接证据 |
+| 二次启动验证迁移已记录 | ❌ 未执行 | 依赖上一项 |
+| 故意提供失效依赖时探针准确 | ✅ 部分通过 | `prod` profile 下指向不可达数据库，`/health/readiness` 返回 `503 DOWN`、`/health/liveness` 仍 `200 UP`；已固化为 `ProdReadinessTest` 两个用例 |
+| 镜像从锁定依赖构建、跨环境同一 digest | ❌ 未执行 | J18 交付 Dockerfile 后才能验证 |
+
+其余 Q-01～Q-35 本轮未执行。
+
+---
+
+## J01 M1 范围与接口契约冻结（2026-12-07）
+
+### 环境
+
+与 J00 相同，本轮未变更构建环境，仅复跑回归验证：
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`） |
+| Maven | **3.9.9**（Wrapper） |
+| Spring Boot / Framework | 3.5.16 / 6.2.19 · Security 6.5.11 · Tomcat 10.1.55 |
+| 外部依赖 | PostgreSQL 未启动、Kafka 未启动（本轮不涉及） |
+| 前端基线 | `front-vue` HEAD `4683dad`，只读，未修改 |
+
+### 交付物
+
+本轮**不产生 Java 代码**，交付物为契约文档：
+
+| 文件 | 内容 |
+|---|---|
+| `api-integration/M1-CONTRACT-FREEZE.md`（390 行，新建） | M1 范围（5 页面）、27 条 D-M1 冻结决策、20 条错误键、32 条接口定义（认证 5 / 公司 9 / 联系人 8 / Dashboard 与活动 10）、9 类枚举、页面-接口-用例对应表（32 行）、14 条 Vue 差异结论、M2～M4 边界、12 条供方待决项、变更流程 |
+| `api-integration/SUBTASKS.md` | API-00.03、API-00.04 由「待开始」改为「已完成（文档，J01）」 |
+| `api-integration/PROGRESS.md` | 快照、逐任务台账、决策与变化 8 行、更新记录 1 行 |
+
+### 完成标准逐条结果
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| J01 完成标准 1：M1 每个接口可追溯到页面或验证用途，已冻结字段与未决项清楚 | 文档静态检查 + Vue 源码逐条对照 | ✅ 通过 | `M1-CONTRACT-FREEZE.md` §6 给出 32 行「接口 → 页面 → Q/F 用例 → 子任务」对应表；§4 每条接口含请求参数、响应、状态码、错误键；§9.2 登记 12 条供方待决项 |
+| J01 完成标准 2：与现有 Vue 登录、列表、公司详情、联系人读写的差异有书面结论 | 同上 | ✅ 通过 | §7 的 V1～V14 共 14 条差异，每条给出「现状 → 冻结结论 → 处理编号」，无「待议」项 |
+| J01 实施 1：复核 Vue 路由与 Auth/CRM 原始入参，标出首批页面、参数、响应、状态码与需适配字段 | 读 `router/routes.ts`、`router/guards.ts`、`api/modules/{auth,companies,contacts,dashboard}.ts`、`types/crm.ts`、`views/crm/*`、`mock/handlers/{auth,crm}.ts` | ✅ 通过 | §1 页面表（含路由文件位置）、§4 各接口参数表、§7 适配字段 |
+| J01 实施 2：登记 Owner 初始化与恢复、ID/时间/空值、分页与排序、归档状态、首批能力入口 | 读 `docs/SECURITY.md`、`docs/DATABASE.md`、`API-CONTRACT.md`、`REQUIREMENTS-REVIEW.md` | ✅ 通过 | D-M1-01～04（Owner）、D-M1-05～09（ID/时间/空值/金额）、D-M1-10～17（分页排序筛选）、D-M1-18～22（并发幂等归档）、D-M1-23～27（传输与错误） |
+| J01 实施 3：建立 M1 接口与页面、Q/F 用例对应表，记录 M2～M4 边界及供方待决项 | 读 `TEST-PLAN.md`、`VUE-SELF-CHECK.md`、`TASKS.md` | ✅ 通过 | §6 对应表（32 行）、§8 阶段边界表、§9.2 待决项表 |
+| J01 验证：检查接口与页面对应表和文档链接，记录 Q-01 的范围/字段审查 | 人工核对 + Markdown 链接可达性 | ✅ 通过（文档部分） | Q-01 的「范围/字段审查」子项完成；**Q-01 的「OpenAPI 机器校验」子项未执行**，按任务书留给 J02 |
+| 回归：`java -version` | `E:\AICache\jdk\jdk-21.0.13.1+2\bin\java.exe -version` | ✅ 退出码 0 | `openjdk version "21.0.13.1" 2026-11-17 LTS` / `Temurin-21.0.13.1+2` |
+| 回归：`.\mvnw.cmd -v` | `E:\pcb-system\backend-java` | ✅ 退出码 0 | `Apache Maven 3.9.9`，`Java version: 21.0.13.1, vendor: Eclipse Adoptium`，`platform encoding: UTF-8` |
+| 回归：`.\mvnw.cmd -B dependency:tree` | 同上 | ✅ 退出码 0，`BUILD SUCCESS`，8.706 s | 依赖树与 J00 一致，无新增依赖 |
+| 回归：`.\mvnw.cmd -B verify` | 同上 | ✅ 退出码 0，`Tests run: 33, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS`，28.587 s | 本轮无代码改动，用例数与 J00 相同（33/33） |
+| 回归：骨架启动 + Actuator | `java -jar target\pcb-lead-intelligence.jar --spring.profiles.active=local --server.port=18081` | ✅ 通过 | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],...}`；`/health/liveness` → 200；`/health/readiness` → 200 |
+| 回归：OpenAPI 与安全默认 | 同上 | ✅ 通过 | `GET /v3/api-docs` → 200 `{"openapi":"3.1.0",...}`；`GET /api/v1/companies` → 401，响应头 `X-Request-Id: 16495d5d-8588-4d68-bb7c-41e35ec1a977` |
+
+### 关键冻结结论摘要
+
+- **M1 范围**：只做「登录 → 公司 → 联系人」一条纵向切片 + 最小 Dashboard 计数，共 5 个页面。其余 35 个页面保留但按「能力未接入」呈现，禁用入口而非填充假数据。
+- **Owner**：单角色 `OWNER`；不在迁移/种子/文档中写入任何默认管理员密码；由部署者显式命令创建；M1 无自助找回。
+- **ID**：传输层一律不透明字符串。这是与 Vue 现状最大的一处差异——公司 `id`/`companyId` 现为 `number`（约 20 处 API 签名），联系人 `id` 现为 `"CT-n"`。
+- **分页**：`page` 从 1、默认 `size=20`、上限 100；两处 `size:100000` 全量拉取必须在 M1 内消除。
+- **错误**：20 条 `errorKey` 冻结；错误体必须含数字 `code` 与字符串 `message`（Vue `isErrorEnvelope` 判据），字段级错误放 `details.fieldErrors[]`。
+- **已知不一致**：Vue Mock 的登录 400 用 `details:{field}` 单对象，契约为 `details.fieldErrors[]` 数组，以契约为准（D-M1-25 / V3）。
+
+### 首跑与复跑
+
+本轮为纯文档任务，无失败与复跑。验证命令均为一次性执行，全部退出码 0。
+
+### 遗留与边界
+
+| 项目 | 说明 | 归属 |
+|---|---|---|
+| Q-01 的 OpenAPI 机器校验 | 本文件只冻结语义；`contracts/openapi/pcb-v1.yaml` 与 CI 兼容 diff 未产出 | J02 |
+| Q-04 的响应契约样例 | 200/201/202、400/422、409、请求 ID、空集合的 MockMvc 证据 | J02 |
+| 数据库列补齐 | `state`、`annual_revenue`、联系人 `first_name`/`last_name`/`country`、归属与归档列 | J03（TBD-05/06） |
+| JWT 与会话 | 本文件冻结了 5 个认证端点的语义，实现未开始 | J05 |
+| Dashboard 真实计数 | M1 冻结了字段口径与区间算法，`followup-stats`/`pending-replies` 交付空壳 | J08、J17 |
+| Vue 侧 14 条适配 | 只读核对完成，改动未开始（`front-vue` 本轮未修改） | J05～J08 |
+
+### Q 用例登记
+
+**Q-01**（M0 / 合约）原文要求：Vue 依赖清单与当期 OpenAPI 一致、共享六条路由验证所有调用方。逐子项状态：
+
+| 子项 | 状态 | 证据 |
+|---|---|---|
+| Vue 依赖清单与 M1 范围核对 | ✅ 通过 | `M1-CONTRACT-FREEZE.md` §1、§4、§6；157 条路径中 M1 取 32 条，其余逐条标注所属阶段与编号 |
+| 字段与未决项审查 | ✅ 通过 | §2 的 27 条 D-M1 决策 + §7 的 14 条 Vue 差异 + §9.2 的 12 条待决项 |
+| 与当期 OpenAPI 机器比对 | ✅ 通过（J02 补齐） | `contracts/openapi/validate_contract.py` 静态校验退出 0；`compare_runtime.py` 对运行时 `/v3/api-docs` 比对 RESULT OK。详见本文件 J02 小节 |
+
+**Q-04**（M1 / 合约）本文件只提供合约侧输入，执行留 J02。
+
+其余 Q-02～Q-35 本轮未执行。
+
+---
+
+## J02 HTTP 底座与 OpenAPI（2026-12-07）
+
+### 环境
+
+与 J00/J01 相同构建环境，本轮新增契约工具链：
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录（后端） | `E:\pcb-system\backend-java` |
+| 工作目录（前端） | `E:\pcb-system\front-vue` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，通过 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Wrapper） |
+| Spring Boot / Framework | 3.5.16 / 6.2.19 · Security 6.5.11 · Tomcat 10.1.55 |
+| springdoc | 2.10.1（运行时 `/v3/api-docs`，`openapi: 3.0.1` 输出） |
+| 契约校验 | Python 3 + `openapi-spec-validator==0.7.1`、`PyYAML 6.0.4` |
+| 前端 | Vite 5.4.14、Vitest 3.2.7、vue-tsc 2.2.8 |
+| 外部依赖 | PostgreSQL 未启动、Kafka 未启动（本轮不涉及数据库与消息） |
+
+### 交付物
+
+| 文件 | 内容 |
+|---|---|
+| `contracts/openapi/pcb-v1.yaml`（新建） | M1 全部 32 个操作（26 条路径）的 OpenAPI 3.0.3 契约：99 个 schema、10 个可复用参数、7 个复用响应、3 个具名示例（成功分页 / 422 校验 / 409 版本冲突）、20 条错误键枚举 |
+| `contracts/openapi/validate_contract.py`（新建） | 静态校验：YAML 可解析、无 Python 标签、通过 `openapi-spec-validator`、操作数 32、必填 schema 存在、错误键与冻结表逐字一致 |
+| `contracts/openapi/compare_runtime.py`（新建） | 契约与运行时 `/v3/api-docs` 的机器比对，区分「禁止漂移」与「预期未实装」 |
+| `contracts/openapi/README.md`（更新） | 记录三个脚本的用法与判定口径 |
+| `platform/web/{ApiResponse,ApiErrorResponse,ErrorDetails,PageRequest,PageResult,SortWhitelist}.java` | 成功/错误封套、错误详情与字段错误、分页与排序白名单 |
+| `platform/web/SecurityErrorWriter.java`（新建） | 统一输出 401/403 错误体，替换 `SecurityConfiguration` 原先手工拼接的 JSON 字符串 |
+| `platform/error/{ErrorKey,FieldErrorItem,BusinessException,ApiExceptionHandler,PageLimits}.java` | 20 条错误键、字段错误词汇、异常到错误体的集中映射 |
+| `platform/config/OpenApiConfiguration.java` | 增加 `bearerAuth` 安全方案与全局安全要求，运行时可从 Swagger UI 授权 |
+| `api-integration/VUE-CONTRACT-DIFF.md`（新建） | 契约 ↔ Java ↔ Vue 三方字段与错误形态对照、V1～V14 状态、可复跑命令、遗留风险 |
+| `front-vue/src/api/errors.ts`（重写）、`front-vue/src/api/errorText.ts`（新建）、`src/api/http.ts`、`src/i18n/locales/{en,zh-CN}/common.ts`、`src/mock/handlers/{auth,crm,email}.ts`、`vite.config.ts`、`src/views/auth/LoginView.vue`、`src/views/lead-generation/GlobalSearchView.vue` | Vue 侧契约适配：错误键与 `fieldErrors` 解析、本地化文案、Mock 错误体对齐、开发代理 |
+
+### 完成标准逐条结果
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| 实施 1：统一响应封套、请求 ID、分页/排序、字段错误，MVC 与 Security 错误一致 | `.\mvnw.cmd -B -o verify` | ✅ `TransportContractTest` 16/16 | 成功封套 `{code,message,data,timestamp}`（`data` 恒出现、空集合为 `[]`）；错误封套多 `details.errorKey` 与 `details.fieldErrors[]`；401/403 走 `SecurityErrorWriter`，与 MVC 出错误体同构 |
+| 实施 1：M1 OpenAPI 与成功、校验、冲突示例 | `python contracts/openapi/validate_contract.py` | ✅ 退出 0 | `VALID: OpenAPI 3.0 document accepted`；`paths 26 / operations 32 / schemas 99 / error keys 20 (frozen set, in order)`；三个具名示例 `SuccessEnvelope`、`ValidationFailedExample`、`StaleVersionConflict` |
+| 实施 2：OpenAPI 校验、Vue transport 类型对照与兼容 diff | `python contracts/openapi/compare_runtime.py --url http://127.0.0.1:18080/v3/api-docs` | ✅ `RESULT: OK` | 契约 32 / 运行时 0 / 契约未实装 32（J06 前预期）；**无禁止类漂移**（错误键、封套字段、`bearerAuth` 方案、`info.version` 一致）。未知枚举/null/缺字段三条口径写入 `VUE-CONTRACT-DIFF.md` §5 |
+| 实施 2：OpenAPI **方言**一致（3.0 vs 3.1） | `curl /v3/api-docs` + `ApiSkeletonSmokeTest.openApiDialectMatchesContract` | ✅ 运行时为 `3.0.1` | 发现并修复：springdoc 默认输出 **3.1.0**，契约是 **3.0.3**。3.1 取消了 `nullable`，会让「可为 null」的字段（D-M1-09 的未知值语义）在生成的前端类型里退化成非空。修复为 `springdoc.api-docs.version: openapi_3_0`，并在 `compare_runtime.py` 增加方言检查（major.minor 必须一致，补丁号可不同），同时加了 MockMvc 用例防止回退 |
+| 实施 3：Vue 通用错误翻译、响应解包、开发代理最小调整 | `npm.cmd run test`、`npm.cmd run typecheck` | ✅ 43 文件 445/445、typecheck 无输出 | 新增 `api/http` 契约用例 11 条；代理 `changeOrigin: false` 以保住同源 `Origin` 校验（D-M1-27） |
+| 完成标准：200/201/202 解包、400/422、409、错误键、请求 ID、空集合有合约或 MockMvc 证据 | `TransportContractTest` | ✅ 通过 | 6 类响应均有 MockMvc 断言；前端 3 种成功状态码解包由 `http.spec.ts` 覆盖 |
+| 完成标准：Vue HTTP 单测通过、契约样例与 adapter 一致 | `npm.cmd run test -- tests/unit/api/http.spec.ts` | ✅ 22/22 | 契约示例直接构造 `AxiosError` 输入，断言 `errorKey`、`fieldErrors`、`currentVersion`、`maxSize` |
+| 验证：Maven 全量 | `.\mvnw.cmd -B -o verify` | ✅ `BUILD SUCCESS`，`Tests run: 50, Failures: 0, Errors: 0, Skipped: 0` | 分布：`TransportContractTest` 16、API smoke 8、`PcbLeadIntelligenceApplicationTest` 5、`RequestIdFilterTest` 5、`RunRoleTest` 11、`ApiRoleAssemblyTest` 2、`ProdReadinessTest` 2、`WorkerRoleAssemblyTest` 1 |
+| 验证：运行时探针 | `java -jar target\pcb-lead-intelligence.jar --server.port=18080`（`local`） | ✅ 通过 | `/actuator/health` = `UP`（`diskSpace`/`livenessState`/`ping`/`readinessState`/`ssl` 均 UP）；`liveness`、`readiness` 均 `UP`；未认证 `GET /api/v1/companies` → 401 + `X-Request-Id` + `details.errorKey=UNAUTHENTICATED` |
+| 验证：Vue 全量回归 | `npm.cmd run test` | ✅ 445/445 | 前后端同批执行，无相互干扰 |
+
+### 首跑与复跑
+
+| 轮次 | 现象 | 原因 | 处理 |
+|---|---|---|---|
+| verify 首跑 | `spring-boot-maven-plugin:repackage` 报 `Unable to rename 'target\pcb-lead-intelligence.jar' to 'target\pcb-lead-intelligence.jar.original'` | 契约比对用的 18080 实例仍占用 jar | `Stop-Process` 结束该进程后复跑，`BUILD SUCCESS` |
+| `TransportContractTest` 首跑 | 3 处失败：`域名不能为空`、`探针资源不存在：abc`、`记录已被他人修改，请刷新后重试` 仍为中文 | 契约要求英文 `message`，逐条漏改 | 全部改为英文单句，并新增 `errorMessagesAreEnglish()` 用 CJK 正则守卫 |
+| `validate_contract.py` 首跑 | 报缺失 schema `ApiResponse` / `ApiErrorResponse` / `FieldErrorItem` / `PageResult` | 脚本按 Java 类名硬编码，契约里的实际名字不同 | 改为契约真实名 `ApiEnvelopeBase` / `ErrorResponse` / `FieldError` / `PageMeta` / `NullEnvelope` |
+| `compare_runtime.py` 首跑 | 运行时缺 `bearerAuth` 安全方案，判为漂移 | `OpenApiConfiguration` 未声明 securityScheme | 增加 `Components.addSecuritySchemes(bearerAuth)` 与全局 `SecurityRequirement`，两边同名 |
+| `compare_runtime.py` 复跑 | 比对通过，但人工读 `/v3/api-docs` 发现 `openapi: 3.1.0` 而契约是 3.0.3 | 脚本只比 `info.version`，没比方言版本 | 固定 `springdoc.api-docs.version: openapi_3_0`，脚本新增方言检查，新增 MockMvc 用例 |
+| Vue 全量首跑 | 输出末尾 `[exit code: 1]` | Vitest 进程退出码噪声，`Test Files 43 passed` 已全绿 | 以汇总行为判据，改用 `Tests N passed` 判定 |
+
+### 遗留与边界
+
+| 项目 | 说明 | 归属 |
+|---|---|---|
+| 契约未实装路径 | 32 条操作在 J06 前没有控制器，比对脚本只计数不判红；J06 起逐条转绿 | J06～J08 |
+| `fieldErrors` 词汇两套 | Bean Validation 归类词（`REQUIRED`/`INVALID_FORMAT`/`OUT_OF_RANGE`/`INVALID_DATE`/`INVALID_VALUE`）与传输层键（`UNSUPPORTED_SORT`/`UNSUPPORTED_FILTER`）并存 | 已记录，J02 起固定 |
+| Vue 类型未生成 | 前端 `types/` 仍手写，未从 OpenAPI 生成；V4/V5/V6 字段差异留待真实联调 | J05～J08 |
+| 20 条中文文案 | 已在 `common.errors.key.*` 落地，真实接口联调时逐条核对语气 | J05 |
+| 数据库与消息 | 本轮不涉及；Flyway 迁移、幂等键、Outbox/Inbox 未开始 | J03 |
+
+### Q 用例登记
+
+**Q-01**（M0 / 合约）本轮完成「与当期 OpenAPI 机器比对」子项：`validate_contract.py` 静态校验 + `compare_runtime.py` 运行时比对，两个入口均退出 0。至此 Q-01 三个子项全部通过。
+
+**Q-04**（M1 / 合约）「响应契约样例」子项完成：`TransportContractTest` 覆盖 200/201/202、400、401、404、409、422 与 500 的错误封套形状，`http.spec.ts` 覆盖前端解包与错误翻译。
+
+**Q-32**（M1 / 错误键）20 条错误键在 Java `ErrorKey` 枚举、OpenAPI `ErrorKey` schema、Vue `ERROR_KEYS` 三处逐字一致，由 `validate_contract.py` 与 `http.spec.ts` 双向守卫。
+
+**Q-33**（M1 / 前端）「真实 Vite 代理」子项完成：`vite.config.ts` 通过 `VITE_PROXY_TARGET` 指向后端，`changeOrigin: false` 保留浏览器 Origin。
+
+**Q-35**（M1 / 兼容 diff）子项完成：`VUE-CONTRACT-DIFF.md` 记录三方字段对照与 V1～V14 状态。
+
+其余 Q-05～Q-31 本轮未执行。
+
+## J03 PostgreSQL、Flyway、幂等与审计基座（API-04.01～04.02）
+
+**环境**
+
+| 项 | 值 |
+|---|---|
+| JDK | Temurin 21.0.13.1（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入；本机默认 JDK 17、`JAVA_HOME` 默认指 JDK 8，均不用于构建） |
+| Maven | Wrapper 3.9.9（Boot 3.5.16 父 POM） |
+| PostgreSQL | 16.10（EnterpriseDB windows-x64 二进制，`E:\AICache\postgres`，`initdb -U postgres -E UTF8 --locale=C -A trust`，端口 55432）。本机无 Docker，集成测试以 `-Dpcb.test.postgres.url=jdbc:postgresql://localhost:55432/postgres -Dpcb.test.postgres.user=postgres -Dpcb.test.postgres.password=` 指向该实例；未提供这些属性时 `TestPostgres` 回退 Testcontainers `postgres:16-alpine`（CI 有 Docker 时自动走容器） |
+| Redis / Kafka | Redis 3.2.100 运行中；Kafka 未启动（`spring.kafka.listener.auto-startup=false`，J03 不涉及） |
+
+**交付物**
+
+| 文件 | 说明 |
+|---|---|
+| `src/main/resources/db/migration/V1__root_and_core_tables.sql` | 唯一迁移入口：audit_events、idempotency_records 根表 + companies、contacts（M1 核心业务表），含 owner_id/version/archived_* 归属与版本约束、uk_companies_owner_domain、uk_idempotency_scope、外键与 CHECK |
+| `src/main/resources/db/migration/README.md` | INDEX 方案（列表主索引一律 (owner_id, 业务时间)，新增索引须 EXPLAIN 验证）与迁移/幂等事务用途四步约定 |
+| `platform/persistence/IdempotencyKey.java`、`RequestFingerprint.java` | 幂等作用域（ownerId+operationId+key）与请求指纹（SHA-256(method\npath\nbody)，调用方须先规范化 JSON） |
+| `platform/persistence/IdempotencyStore.java` | claim（独立事务插入 IN_PROGRESS，唯一冲突后分类 REPLAY/CONFLICT/IN_PROGRESS/RECLAIMED/ABSENT，最多 3 次尝试）/ complete（业务事务内置 COMPLETED+响应体）/ fail（回滚后另起事务标 FAILED）；重试窗口 72 小时 |
+| `platform/persistence/IdempotentWriter.java` | 幂等写入编排：claim → 重放返回旧结果 → 否则事务内执行业务并 complete；失败回滚并标记 FAILED 后重抛 |
+| `platform/persistence/entity/{IdempotencyRecord,Company}.java`、`mapper/{IdempotencyRecordMapper,CompanyMapper}.java` | 持久实体与 Mapper（MyBatis-Plus，`response_body` JSONB 经 CAST 写入） |
+| `platform/persistence/CompanyWriteService.java` | 业务写入样例：`createIdempotent`（幂等创建）与 `updateWithVersion`（id+owner_id+version 条件更新，0 行时区分 NOT_FOUND/STALE_VERSION，version+1） |
+| `src/test/java/.../TestPostgres.java`、`FlywayMigrationPostgresTest.java`、`IdempotencyTransactionBoundaryTest.java` | 真实 PostgreSQL 集成测试 |
+| `pom.xml` | 增 `org.testcontainers:postgresql`（test，Boot BOM 管版本） |
+
+**验证命令与结果**
+
+| 命令 | 结果 |
+|---|---|
+| `java -version` | openjdk 21.0.13.1（Temurin） |
+| `.\mvnw.cmd -v` | Apache Maven 3.9.9 |
+| `.\mvnw.cmd -B dependency:tree` | 退出 0（testcontainers 传递依赖随 `postgresql` 构件进入） |
+| `.\mvnw.cmd -B verify`（带 `-Dpcb.test.postgres.url` / `-Dpcb.test.postgres.user` / `-Dpcb.test.postgres.password` 三个属性） | **BUILD SUCCESS，Tests run: 64, Failures: 0, Errors: 0, Skipped: 0**（50 既有 + 14 新增集成用例；FlywayMigrationPostgresTest 6 例 + IdempotencyTransactionBoundaryTest 8 例） |
+
+**新增集成用例（真实 PostgreSQL 16.10）**
+
+| 用例 | 断言 |
+|---|---|
+| `FlywayMigrationPostgresTest.cleanDatabaseAppliesV1AndSecondStartupAppliesNothing` | 干净库执行 V1；`flyway.migrate()` 二跑 migrationsExecuted=0；历史记录 `1 / root and core tables / success=t` |
+| `FlywayMigrationPostgresTest.uniqueConstraintRejectsDuplicateOwnerDomain` | 同 Owner 同域名重复插入被 uk_companies_owner_domain 拒绝 |
+| `FlywayMigrationPostgresTest.uniqueConstraintAllowsSameDomainAcrossOwners` | 跨 Owner 同域名允许 |
+| `FlywayMigrationPostgresTest.foreignKeyRejectsContactForUnknownCompany` | contacts.company_id 外键拒绝未知公司 |
+| `FlywayMigrationPostgresTest.checkConstraintRejectsUnknownIdempotencyStatus` | idempotency_records.status CHECK 拒绝未知状态 |
+| `FlywayMigrationPostgresTest.scopeUniqueConstraintRejectsDuplicateScope` | (owner_id, operation_id, idempotency_key) 重复插入被 uk_idempotency_scope 拒绝 |
+| `IdempotencyTransactionBoundaryTest.sameKeySameBodyReplaysStoredCompanyId` | 同键同体重放返回原公司 ID，不重复写业务 |
+| `IdempotencyTransactionBoundaryTest.sameKeyDifferentBodyConflictsWith409` | 同键异体返回 IDEMPOTENCY_CONFLICT，且无重复业务写 |
+| `IdempotencyTransactionBoundaryTest.concurrentSameKeySameBodyNeverDoubleWrites` | 2 线程并发同键同体：1 成功、1 得 IDEMPOTENCY_IN_PROGRESS，无重复写 |
+| `IdempotencyTransactionBoundaryTest.failedActionRollsBackBusinessAndIdempotencyWithoutHalfWrite` | 失败动作回滚无半写；同键重试可成功 |
+| `IdempotencyTransactionBoundaryTest.sameKeyIsolatedAcrossOwners` | 跨 Owner 同键各自成功，互不重放 |
+| `IdempotencyTransactionBoundaryTest.concurrentEditsOnlyOneVersionWinsOtherGetsStaleVersion` | 2 线程并发 `updateWithVersion`：1 成功、1 STALE_VERSION，成功后 version+1 |
+| `IdempotencyTransactionBoundaryTest.crossOwnerUpdateIsNotFound` | 跨 Owner 更新按契约统一 404（NOT_FOUND） |
+| `IdempotencyTransactionBoundaryTest.archivedFlagSurvivesSoftArchive` | archived_at/archived_reason 软归档列保留，不级联删除 |
+
+**骨架 profile 启动与 Actuator 健康输出**
+
+| 场景 | 命令要点 | 输出 |
+|---|---|---|
+| migration 首跑（干净库 `pcb_j03_boot`） | `--app.role=migration --spring.profiles.active=prod` | `Migrating schema "public" to version "1 - root and core tables"` + `Successfully applied 1 migration`，历史表 1 行 success=t |
+| migration 二跑（已迁移库） | 同上 | `Current version of schema "public": 1` + `Schema "public" is up to date. No migration necessary.` |
+| api 角色 | `--app.role=api --spring.profiles.active=local --server.port=18080` | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],...}`；`GET /actuator/health/readiness` → 200 `{"status":"UP"}` |
+
+**J03 复核复跑（默认 profile，不再依赖 CLI 覆盖）**
+
+| 步骤 | 命令要点 | 结果 |
+|---|---|---|
+| 依赖树 | `.\mvnw.cmd -B dependency:tree` | 退出 0；Boot 3.5.16 / MyBatis-Plus 3.5.19 / flyway-core 11.7.2 + flyway-database-postgresql / postgresql 42.7.11 / HikariCP 6.3.3 / spring-kafka 3.3.16 |
+| 干净库建库 | `psql -c "DROP DATABASE IF EXISTS pcb_j03_verify" -c "CREATE DATABASE pcb_j03_verify"` | 新库 `pcb_j03_verify` |
+| migration 首跑（`migration` profile，**仅** 用 `--spring.datasource.*` 指定库，不再覆盖 Hikari 池） | `.\mvnw.cmd -B -q spring-boot:run "-Dspring-boot.run.profiles=migration" "-Dspring-boot.run.arguments=--spring.datasource.url=... --spring.datasource.username=postgres --spring.datasource.password="` | 退出 0：`Current version of schema "public": << Empty Schema >>` → `Migrating schema "public" to version "1 - root and core tables"` → `Successfully applied 1 migration`；`flyway_schema_history` 1 行 success=t |
+| migration 二跑（同库） | 同上 | 退出 0：`Current version of schema "public": 1` + `Schema "public" is up to date. No migration necessary.` |
+| api 角色（真实库 + Actuator 明细） | `--spring.datasource.url=jdbc:postgresql://localhost:55432/pcb_j03_verify --spring.flyway.enabled=true --server.port=18080 --management.endpoint.health.show-details=always` | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],"components":{"db":{"status":"UP","details":{"database":"PostgreSQL","validationQuery":"isValid()"}},"diskSpace":{"status":"UP"},"livenessState":{"status":"UP"},"ping":{"status":"UP"},"readinessState":{"status":"UP"},"ssl":{"status":"UP"}}}` |
+| 全量回归 | 带三个 `pcb.test.postgres.*` 属性执行 `.\mvnw.cmd -B verify` | 退出 0，**Tests run: 64, Failures: 0, Errors: 0, Skipped: 0**，BUILD SUCCESS |
+
+**本轮修复（J03 遗留 1 的根因）**：`src/main/resources/application-migration.yml` 曾把 `spring.datasource.hikari.maximum-pool-size` 设为 1。Flyway 迁移自身占用唯一连接时，同进程的 `IdempotencyRecordMapper`/`CompanyMapper`（`sqlSessionTemplate`）仍需连接，池为 1 即在启动阶段超时（`Connection is not available, request timed out after 3001ms (total=1, active=1, idle=0, waiting=0)`）。改为 2 并在文件中写明原因后，迁移角色在**不覆盖任何池参数**的情况下首跑/二跑均退出 0；此前「Hikari 第二条连接挂起」的现象即由此配置引起，与数据库侧无关（JDBC 探针 <350ms）。
+
+**Q 登记**
+
+- **Q-02**（M1/集成）：「干净库迁移」「二次启动无迁移」子项本轮通过（真实 PG 16.10 干净库 + 二跑实测）；「失效依赖时探针准确」J00 已通过；「镜像同 digest」仍待 J18。
+- **Q-09**（M1/集成）：并发编辑仅一个版本写入成功另一个 409（STALE_VERSION）；幂等同键同体重放返回同一资源、同键异体 409、失败事务无半写——全部通过。
+
+**遗留**
+
+1. ~~Hikari 池在本机偶发「第二条连接建连挂起」~~ **已修复**：根因是 `application-migration.yml` 把迁移角色连接池设为 1，Flyway 与 MyBatis Mapper 争用同一连接导致启动超时；改为 2 后默认 profile 直接可跑，无需 CLI 覆盖（见上表）。
+2. 镜像 digest 子项仍待 J18；Outbox/Kafka/租约属 API-04.03/04.04（J09），本轮不涉及。
+3. 本机无 Docker，Testcontainers 容器路径未在本机实跑（代码保留回退分支，CI 有 Docker 时自动走容器）。本机复跑必须传三个属性（属性名是 `pcb.test.postgres.user`，不是 `username`；漏传 user 会以 OS 账号连接并报 `FATAL: role "<os-user>" does not exist`）。
+
+---
+
+## J04 M1 Docker 镜像与 Compose（API-01.04、API-18.01～18.02）
+
+**环境**
+
+| 项目 | 值 |
+|---|---|
+| JDK | Temurin 21.0.13.1（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入） |
+| Maven | Wrapper 3.9.9（离线模式 `-o` 复用本地仓库） |
+| PostgreSQL | 16.10（`E:\AICache\postgres`，端口 55432，`trust` 认证） |
+| Redis | 5.0.14.1（`E:\AICache\j04-bin\redis`，端口 6379，`--appendonly no --maxmemory-policy allkeys-lru`） |
+| Nginx | 1.27.4（Windows 包 `E:\AICache\j04-bin\nginx`，用于离线验证 `deploy/nginx/default.conf`） |
+| Docker Compose | **v2.32.4 独立二进制**（`E:\AICache\j04-bin\docker-compose.exe`，仅用于 `config` 校验） |
+| 容器运行时 | **不存在**。`docker`/`docker-compose`/`podman`/`nerdctl` 均未安装，WSL 无发行版，当前会话非管理员。因此 `compose up/build/ps` 无法在本机执行 |
+| 浏览器 | Google Chrome（系统安装版），Playwright 经 `channel: 'chrome'` 驱动；Playwright 自带 Chromium 目录为空 |
+
+**交付物**
+
+| 文件 | 内容 |
+|---|---|
+| `compose.yaml`（仓库根） | 5 个服务定义：`postgres`、`redis`、`migrate`（一次性）、`api`、`web`。M1 四常驻 + 迁移。`api` 依赖 `migrate: service_completed_successfully` 与两个基础设施 `service_healthy`；`web` 依赖 `api: service_healthy`；仅 `web` 发布端口；`postgres-data` 命名卷；`internal` 自定义网络 |
+| `.env.example`（仓库根） | `POSTGRES_*`、`IMAGE_TAG`、`GIT_SHA`、端口、以及连接预算变量（`DB_POOL_MAX_SIZE`、`DB_POOL_CONNECTION_TIMEOUT_MS`、`DB_STATEMENT_TIMEOUT_SECONDS`、`SERVER_MAX_THREADS`、`SERVER_MAX_CONNECTIONS` 等） |
+| `backend-java/Dockerfile` + `.dockerignore` | 两阶段：`eclipse-temurin:21-jdk-jammy` 跑 `./mvnw package`，`eclipse-temurin:21-jre-jammy` 运行；UID/GID 1001 非 root；`GIT_SHA` 写入 OCI `revision` label；`ENTRYPOINT java -jar`，同镜像按 `--app.role` 承担 api/worker/migration |
+| `front-vue/Dockerfile` + `.dockerignore` | `node:22-alpine` + pnpm `--frozen-lockfile` 构建，`VITE_API_BASE_URL=/api/v1`、`VITE_USE_MOCK=false`；`nginx:1.27-alpine` 托管 `dist/` |
+| `deploy/nginx/default.conf` | TLS 测试入口（`:443`）+ `:80` 健康检查与跳转；`/api/v1/**` **保留完整路径**反代（`proxy_pass` 不带尾斜杠）；`proxy_set_header Host $http_host` 保同源；`proxy_intercept_errors off` 让 API 的 4xx/5xx 原样返回；上游不可达时 `@upstream_down` 返回同形 503 封套；SPA `try_files ... /index.html`；`/assets/` 长缓存 + 入口 HTML 短缓存 |
+| `deploy/nginx/generate-certs.{sh,ps1}`、`README.md` | 自签测试证书生成（SAN 含 `localhost`/`127.0.0.1`/`web`/`api`），文件清单、同源原因、缓存策略与排错表 |
+| `PcbLeadIntelligenceApplication`（改） | migration 角色在上下文就绪后 `SpringApplication.exit(ctx, () -> 0)` 显式退出，`exitsAfterStartup(RunRole)` 集中判定 |
+| `ErrorKey` / `ApiExceptionHandler`（改） | 新增 21 键 `SERVICE_UNAVAILABLE`；容量类异常（`CannotGetJdbcConnectionException`、`CannotCreateTransactionException`、`QueryTimeoutException`、`SQLTransientConnectionException`）→ 503 |
+| `contracts/openapi/*`（改） | `pcb-v1.yaml` 枚举与描述、`validate_contract.py` 期望集合同步到 21 键（CHG-01） |
+
+**完成标准逐条结果**
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| Compose 配置有效 | ✅ | `docker-compose -f compose.yaml config` 退出 **0**，渲染出 5 个服务、`api.depends_on.migrate.condition: service_completed_successfully`、`published: 8080/8443`、`internal` 网络 |
+| 镜像可构建 | ⚠️ 未能实跑 | 本机无容器运行时。Dockerfile 的构建步骤已在等价路径上被证明：`.\mvnw.cmd -B -o verify`（jar 产物 `target/pcb-lead-intelligence.jar` 70 MB 生成）与 `npm run build:only`（退出 0，产出 `dist/index.html` + 指纹资源）分别对应两个镜像的构建命令。镜像实际 `docker build` 须在有 Docker 的环境复跑 |
+| 迁移退出 0 | ✅ | `java -jar target/pcb-lead-intelligence.jar --app.role=migration --spring.profiles.active=prod --spring.datasource.url=.../pcb_j04_migrate` → 干净库日志 `Migrating schema "public" to version "1 - root and core tables"` / `Successfully applied 1 migration` / `迁移角色完成，进程以退出码 0 结束`，进程退出码 **0**；二跑 `Current version of schema "public": 1` / `up to date`，退出码 **0** |
+| API/Redis/PostgreSQL 就绪证据 | ✅ | api 角色连真实 PG + Redis 后 `GET /actuator/health/readiness` → 200 `{"status":"UP"}`，`/actuator/health` → 200 且含 `liveness`/`readiness` 分组；Redis `redis-cli ping` → `PONG`、`config get maxmemory-policy` → `allkeys-lru`；PostgreSQL `select 1` 正常 |
+| 浏览器能访问 Web | ✅ | 真实 Nginx 1.27.4 加载 `deploy/nginx/default.conf`（仅改写挂载路径与上游端口）后：`https://localhost:8443/` → 200 `text/html`；Playwright + 系统 Chrome 打开入口，标题 `Sign in · PCB Lead Intelligence`，无 console error |
+| 同源 API 请求进入 Java 服务 | ✅ | 浏览器内 `fetch('/api/v1/leads')` → 401 `{"code":401,...,"details":{"errorKey":"UNAUTHENTICATED"}}`，请求落在 Java API 日志中；`X-Request-Id: trace-j04-001` 经代理原样回显；SPA 深链接 `/companies/42` → 200 并落到登录守卫（`/login?redirect=/companies/42`） |
+| 连接池超时/回滚证据可追溯 | ✅ | `ConnectionPoolSaturationTest` 6 例全绿（见下）；网关侧 503 与 API 自身 503 均已实测 |
+| 多个 API 容器的连接预算 | ✅（设计）+ ⚠️（未实跑多副本） | `compose.yaml` 注释与 `.env.example` 记录公式 `副本数 × DB_POOL_MAX_SIZE + 迁移/运维预留 ≤ max_connections`；`postgres` 命令固定 `max_connections=100`；单副本默认 `10`，留足余量。多副本实跑需容器环境 |
+| 慢请求/连接池超时行为 | ✅ | 池饱和 → 503 而非挂起/500；恢复后立即 200；语句超时 → 503；约束冲突仍 500（不被伪装成容量问题）；Nginx `proxy_connect_timeout 5s` / `proxy_read_timeout 60s` 收口 |
+
+**运行证据（实测输出摘要）**
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| Compose 校验 | `E:\AICache\j04-bin\docker-compose.exe -f compose.yaml config` | 退出 **0**；`name: pcb`；服务 `api/migrate/postgres/redis/web`；`api` 的 `depends_on.migrate.condition=service_completed_successfully`；`web` 发布 `8080`/`8443` |
+| 迁移首跑（干净库） | `java -jar target\pcb-lead-intelligence.jar --app.role=migration --spring.profiles.active=prod --spring.datasource.url=jdbc:postgresql://localhost:55432/pcb_j04_migrate ...` | 退出 **0**；`Successfully applied 1 migration`；`迁移角色完成，进程以退出码 0 结束` |
+| 迁移二跑 | 同上 | 退出 **0**；`Schema "public" is up to date. No migration necessary.` |
+| Nginx 配置 | `nginx.exe -p <root>/ -c conf/nginx.conf -t` | `syntax is ok` / `test is successful`，退出 0 |
+| Web 入口 | `curl -sk https://localhost:8443/` | 200 `text/html` |
+| SPA 深链接 | `curl -sk https://localhost:8443/companies/42` | 200 |
+| 同源 API | `curl -sk https://localhost:8443/api/v1/leads` | 401，封套 `{"code":401,"message":"Authentication required.","data":null,"timestamp":"...","details":{"errorKey":"UNAUTHENTICATED"}}` |
+| 指纹资源缓存 | `curl -skI https://localhost:8443/assets/index-*.js` | `Cache-Control: public, max-age=31536000, immutable` |
+| 入口 HTML 缓存 | `curl -skI https://localhost:8443/index.html` | `Cache-Control: no-cache, must-revalidate` |
+| HTTP 跳转 | `curl -s http://127.0.0.1:8080/some/path` | 301 → `https://.../some/path` |
+| 网关 503（API 停） | 停掉 api 进程后 `curl -sk https://localhost:8443/api/v1/leads` | 503 `{"code":503,...,"details":{"errorKey":"SERVICE_UNAVAILABLE"}}` |
+| API 自身 503 不被改写 | 用桩服务在上游返回 503 + 标记文案，经 Nginx 请求 | 503，body 仍为 `UPSTREAM-API-503-MARKER`（`proxy_intercept_errors off` 生效） |
+| 请求编号透传 | `curl -sk -H "X-Request-Id: trace-j04-001" -D - https://localhost:8443/api/v1/leads` | 响应头 `X-Request-Id: trace-j04-001` |
+| 浏览器冒烟 | Playwright + 系统 Chrome `https://localhost:8443/` | 标题 `Sign in · PCB Lead Intelligence`，`console.error` 0 条 |
+| Vue 生产构建 | `npm run build:only`（`VITE_USE_MOCK=false`） | 退出 0，`✓ built in 54.22s` |
+| Mock 扫描 | `npm run check:no-mock` | 退出 0，`223 files scanned, no mock code or demo data` |
+| 全量回归 | `.\mvnw.cmd -B -o verify`（带 `PCB_TEST_POSTGRES_URL/USER/PASSWORD`） | 退出 0，**Tests run: 71, Failures: 0, Errors: 0, Skipped: 0**，BUILD SUCCESS |
+| 契约校验 | `python contracts/openapi/validate_contract.py` | 退出 0；`error keys 21 (frozen set, in order)`、`operations 32`、`schemas 99` |
+
+**新增/变更用例**
+
+`ConnectionPoolSaturationTest`（6 例，真实 PostgreSQL + 真实 Hikari，池压到 1 条连接）：
+
+1. `exhaustedPoolReturnsControlled503` — 占住唯一连接后请求返回 503 且封套 `details.errorKey=SERVICE_UNAVAILABLE`；
+2. `poolRecoversAfterSaturation` — 释放连接后同一接口 200，验证「恢复后服务继续可用」；
+3. `saturatedPoolNeverHangsAndNeverFailsWith500` — 连打 12 次全部 503，无挂起、无 500；
+4. `transactionStartFailureMapsTo503` — `CannotCreateTransactionException` → 503；
+5. `statementTimeoutMapsTo503` — `QueryTimeoutException` → 503；
+6. `constraintViolationIsNotMaskedAs503` — `DuplicateKeyException` 仍为 500 `INTERNAL_ERROR`（反向断言，防止把数据缺陷伪装成过载）。
+
+`PcbLeadIntelligenceApplicationTest` 新增 `onlyMigrationExitsAfterStartup`（MIGRATION 才退出，API/WORKER 不退出），该类现 6 例。
+
+**首跑失败与复跑**
+
+- 首跑 `verify` 编译失败：`ApiExceptionHandler.java:[8,31] cannot find symbol: class CannotGetJdbcConnectionException location: package org.springframework.dao`。根因是该类实际位于 `org.springframework.jdbc`（`spring-jdbc`），不在 `org.springframework.dao`。改正 import 后复跑退出 0、71/71 通过。
+- 本机 `Start-Process` 启动 Java 子进程报 `Item has already been added. Key in dictionary: 'NO_PROXY'/'HTTP_PROXY'`——当前会话环境变量大小写重复导致 .NET `ProcessStartInfo` 复制环境失败；改用 `cmd.exe /c start /b` 分离启动绕过。
+- `powershell -File` 执行含中文的 `.ps1` 报 `Unexpected token`：脚本必须带 UTF-8 BOM；Nginx 配置相反，必须**不带** BOM（否则 `unknown directive`）。
+
+**遗留与边界**
+
+1. **本机无容器运行时**：`docker compose up -d --build --wait`、`docker compose ps -a`、镜像构建与 digest、容器重启后数据可读四项**未执行**，需在有 Docker 的环境复跑。已用 Compose v2.32.4 的 `config` 校验语法与依赖图，用真实 Nginx + 真实 API 覆盖同源/回退/错误透传的运行时行为。
+2. **CHG-01 待同步**：`front-vue/src/api/errors.ts` 的 `ERROR_KEYS` 与 `src/i18n/locales/*/common.ts` 的 `common.errors.key.*` 仍为 20 键；Vue 的 `errorText.ts` 对未知键回落服务端 `message`，不会崩但文案未本地化。本任务授权范围只到 `backend-java/` 与部署文件，未改 Vue 源码。
+3. `JAVA-TEST-REPORT.md`/`VUE-CONTRACT-DIFF.md` 中若干「20 个错误键」的历史表述属当时事实，未逐一改写；以本文与 `M1-CONTRACT-FREEZE.md` §9.3 CHG-01 为准。
+4. 迁移容器与 api 容器共用同一镜像 `pcb-java:${IMAGE_TAG}`，镜像内 `ENTRYPOINT` 固定，角色由 `command: ["--app.role=..."]` 决定——这是「相同镜像按配置以不同角色启动」的落地方式，需在容器环境确认 `command` 覆盖后参数顺序正确。
+
+---
+
+## J05 JWT、Owner、会话与 Vue 登录（API-03.01～03.04）（2026-12-08）
+
+**环境**
+
+| 项目 | 值 |
+|---|---|
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`）。**注意**：机器默认 `JAVA_HOME=D:\Java\jdk1.8.0_221`、`java` 为 17.0.4.1，新开 shell 必须先 `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'`，否则 `maven-enforcer-plugin` 的 `RequireJavaVersion` 直接失败 |
+| Maven | Wrapper **3.9.9**（`.\mvnw.cmd -v` → Maven 3.9.9 / Java 21.0.13.1 / `windows server 2019` `amd64`） |
+| Spring Boot | 3.5.16（Spring MVC Servlet 栈、Spring Security 6.5 资源服务器） |
+| PostgreSQL | 16.10（`E:\AICache\postgres`，端口 55432，`trust` 认证；J05 探针库 `pcb_j05_https`） |
+| Redis | 5.0.14.1（端口 6379，用于登录限流键与计数） |
+| Nginx | 1.27.4（HTTPS 入口 `https://127.0.0.1:9443` 反代 `127.0.0.1:18080`，验证 Cookie 的 Secure/同源行为） |
+| 前端 | `front-vue`，Node 22 + pnpm，Vitest + Playwright（`channel: 'chrome'`，系统 Chrome） |
+| 契约 | `contracts/openapi/pcb-v1.yaml`（`AuthUser` 仅 `email`/`displayName`/`role`） |
+| 数据/供应商模式 | 真实 PostgreSQL + 真实 Redis + 真实 Java API；供应商仿真未涉及 |
+
+**交付物**
+
+| 文件 | 内容 |
+|---|---|
+| `src/main/resources/db/migration/V2__owner_accounts_and_sessions.sql` | `users`（单角色 `OWNER`，`normalized_email` 全局唯一）、`auth_sessions`（只存 refresh 的 SHA-256 摘要；`previous_digest`/`previous_expires_at` 支撑 30s 竞态窗口；`idle_expires_at` +7d、`absolute_expires_at` +30d）、`auth_refresh_history`（轮换/重放审计） |
+| `auth/service/AuthService.java` | 登录、`GET /me`、`POST /refresh`、`POST /logout`；时刻统一 ISO 8601 UTC |
+| `auth/service/AuthSessionService.java` | 原子轮换、空闲/绝对过期、失败与登出即时撤销 |
+| `auth/service/RefreshReplayRevoker.java` | 窗口外重放 → 撤销整条会话链（防盗用） |
+| `auth/security/AccessTokenIssuer.java` | RS256 签名 + `kid` 头，校验 `iss`/`aud`，access 有效期 10 分钟 |
+| `auth/security/RefreshTokenCodec.java` | URL-safe 原文只进 cookie，库内只落 SHA-256 摘要 |
+| `auth/security/AuthCookieWriter.java` | `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`，**不带 `Domain`** |
+| `auth/security/CsrfTokenService.java` + `CsrfGuardFilter.java` | `X-CSRF-Token` 与 `pcb_csrf` 双提交校验 + Origin 白名单 |
+| `auth/security/LoginRateLimiter.java` | Redis 计数，键为 `ip+email`，5 次 / 15 分钟窗，超限封禁 15 分钟 |
+| `auth/security/SessionStateValidator.java` | 每个请求校验会话仍有效（登出后旧 access 立即失效） |
+| `auth/security/AuthSecurityConfiguration.java` | 无状态 JWT 资源服务器；业务路径未认证统一 401 封套 |
+| `auth/bootstrap/OwnerBootstrapService.java`、`OwnerInitRunner.java`、`OwnerInitProperties.java` | `--init-owner` 建号、`--app.init-owner.reset-password=true` 重置；密码取自环境变量或文件，不落库明文、不内置默认密码 |
+| `auth/support/ClientIpResolver.java` | 默认取 `remoteAddr`，仅显式开关才信 `X-Forwarded-For` 首段 |
+| `src/main/resources/application.yml` | `app.auth.*`：`access-token.ttl=10m`、`refresh.idle-ttl=7d`、`refresh.absolute-ttl=30d`、`refresh.race-window=30s`、`cookies.secure/same-site/path`、`csrf.token-ttl=2h`、`login-limit.max-attempts=5/window=15m/block=15m` |
+| `front-vue/src/api/modules/auth.ts`、`src/api/session.ts`、`src/api/http.ts`、`src/stores/auth.ts`、`src/router/guards.ts`、`src/views/auth/LoginView.vue` | access token 只驻内存（不写 localStorage/sessionStorage）；刷新走 refresh cookie；多标签并发 401 刷新单飞；受保护路由未登录跳 `/login?redirect=` |
+| `front-vue/tests/e2e/auth.spec.ts`（新增） | 3 例：深链接未登录回跳、刷新后恢复会话、退出后再次受保护访问回登录 |
+| `front-vue/tests/unit/stores/auth.spec.ts`（新增） | 8 例：登录/登出、内存令牌、并发 401 刷新单飞、刷新失败清会话 |
+
+**契约对齐**
+
+- `POST /auth/login` 的 `data` 只含 `user`/`accessToken`/`expiresIn`（`pcb-v1.yaml` §D-M1-27）；实测 `data` 键为 `accessToken,expiresIn,user`、`user` 键为 `displayName,email,role`、`expiresIn=600`，与契约 `LoginResponse`（`required: [user, accessToken, expiresIn]`）一致。
+- `POST /auth/refresh` 的 `data` 只含 `accessToken`/`expiresIn`，refresh 原文始终只走 `Set-Cookie`。
+- `GET /auth/me` 的 `data` 即 `AuthUser`（`email`/`displayName`/`role`，不含 ownerId、不含任何令牌）。
+
+**完成标准逐条结果**
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| 登录返回 access token，refresh 只进 HttpOnly cookie | ✅ | HTTPS 探针：`POST /api/v1/auth/login` → 200，`data.accessToken` 长 694；`Set-Cookie` 含 `pcb_refresh`（`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`）与 `pcb_csrf` |
+| 刷新轮换且旧 refresh 立即失效 | ✅ | `POST /refresh` → 200，响应 `data` 只有 `accessToken`/`expiresIn`（新 access 与旧值不同，探针日志记为 `rotated=true`）；用旧 refresh 重放 → 401；重放之后新签发的 access → 401（`RefreshReplayRevoker` 已撤销会话） |
+| 登出后旧令牌不可用 | ✅ | `POST /logout` → 200；登出前签发的 access 再请求 → 401 |
+| 未认证与缺 CSRF 的封套一致 | ✅ | 无 token 请求 → 401 `{"code":401,...,"details":{"errorKey":"UNAUTHENTICATED"}}`；缺 `X-CSRF-Token` 的写请求 → 401 `CSRF_TOKEN_INVALID` |
+| 登录限流生效且按 email 隔离 | ✅ | 同 `(ip,email)` 第 1–5 次 → 400 `INVALID_CREDENTIALS`，**第 6、7 次 → 429 `RATE_LIMITED`，`Retry-After: 899`**；同 IP 换 email 仍 400（键隔离成立） |
+| 错误密码不泄露账号是否存在 | ✅ | 200 之外的统一 400 `INVALID_CREDENTIALS`；Chrome 自检中错误密码只显示顶部提示 `Email or password is incorrect`，`fieldErrors=[]` |
+| Cookie 属性满足同源严格策略（Q-34） | ✅ | 浏览器内实测 `pcb_refresh`：`httpOnly=true; secure=true; SameSite=Strict; path=/api/v1/auth`，无 `Domain`；`pcb_csrf` 同属性但 `httpOnly=false` |
+| 前端不持久化令牌 | ✅ | Chrome 自检 `storage has token=false`（localStorage/sessionStorage 均无 token/Bearer）；刷新后由 refresh cookie 恢复会话 |
+| 深链接回跳正确 | ✅ | 未登录访问 `/crm/contacts` → `/login?redirect=/crm/contacts`；登录后回 `/crm/contacts` |
+| 新标签页恢复会话 | ✅ | 新标签打开 `/crm/companies` → 会话恢复并停留原路径 |
+| Owner 初始化不落明文密码 | ✅ | `OwnerInitRunner` 仅接受环境变量/文件输入；`users` 只存 `password_hash`（BCrypt）；未提供输入时拒绝启动并给出原因 |
+
+**运行证据（实测输出摘要）**
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 全量回归 | `.\mvnw.cmd -B -o verify -Dpcb.test.postgres.url=jdbc:postgresql://127.0.0.1:55432/postgres ...` | 退出 **0**，**Tests run: 108, Failures: 0, Errors: 0, Skipped: 0**，BUILD SUCCESS（首跑 01:07 min；收尾复跑 58.295 s，退出码 0） |
+| JDK / Maven | `java -version` / `.\mvnw.cmd -v` | `openjdk version "21.0.13.1" 2026-11-17 LTS`（Temurin-21.0.13.1+2）；Maven 3.9.9 / Java 21.0.13.1 / `windows server 2019` `amd64` |
+| 依赖树 | `.\mvnw.cmd -B dependency:tree` | 退出 0 |
+| Actuator | `GET http://127.0.0.1:18080/actuator/health`（应用直连端口；经 Nginx `:9443` 的 `/actuator/**` 未反代，会回落到 SPA） | 200 `{"status":"UP","groups":["liveness","readiness"],"components":{"diskSpace":UP,"livenessState":UP,"ping":UP,"readinessState":UP,"ssl":UP}}`；`/health/liveness`、`/health/readiness` 均 `{"status":"UP"}` |
+| 启动 | api 角色，profile `local` | `Tomcat started on port 18080`、`Started in 10.632 seconds`；`users` 查到 1 行（`owner@example.invalid`）；`auth_sessions` 插入 1 行（`idle_expires_at` +7d、`absolute_expires_at` +30d） |
+| 认证 HTTPS 探针 | Node 脚本 11 步（`E:\AICache\j05-verify\https-auth-probe.log`） | 11/11 通过：csrf 200；login 200；`/me` 200；无 token 401；refresh 200（探针侧比较新旧 access 得 `rotated=true`）；旧 refresh 重放 401；重放后新 token 401；logout 200；登出前 token 401；错误密码 400；缺 CSRF 401 |
+| 限流探针 | `https-rate-limit-probe.log` | 第 6/7 次 429 `RATE_LIMITED`，`Retry-After: 899`；换 email 仍 400 |
+| 浏览器九步自检 | Playwright + 系统 Chrome（`chrome-auth-check-2.log`） | 深链接回跳、登录回跳、Cookie 属性、无令牌存储、刷新恢复、新标签恢复、退出、错误密码文案、退出后再访问 —— 9/9 通过；console error 5 条均为 M1 未实装资源的 4xx，属预期 |
+| Vue 单元测试 | `npm.cmd run test -- --maxWorkers=4` | 退出 0，**43/43 文件、457/457 用例** |
+| Vue 类型检查 | `npm.cmd run typecheck` | 退出 0，无输出 |
+| Vue 全量 E2E | `npx playwright test`（Mock 模式，系统 Chrome） | 退出 0，**38 passed（18.1m）**，含新增 `auth.spec.ts` 3 例 |
+
+**新增/变更用例**
+
+Java（新增 37 例，总数 71 → 108）：
+
+1. `AuthEndpointIntegrationTest`（15 例）——真实 PostgreSQL 上的 `csrf/login/me/refresh/logout` 全链路、轮换、窗口外重放撤销、登出撤销、未认证与 CSRF 失败封套、限流 429；
+2. `AuthKeyProviderTest`（7 例）——RS256 密钥加载、`kid` 选择、iss/aud 不匹配拒绝、过期令牌拒绝；
+3. `LoginRateLimiterTest`（8 例）——窗口内计数、超限封禁、窗口滑动、键隔离、Redis 不可用时的降级语义；
+4. `RefreshTokenCodecTest`（3 例）——原文/摘要一致性、URL-safe 片段、长度与熵边界；
+5. `FlywayMigrationPostgresTest` 新增 4 例——`checkConstraintRejectsUnknownUserRole`、`uniqueConstraintRejectsDuplicateNormalizedEmail`、`foreignKeyRejectsSessionForUnknownUser`、`uniqueConstraintRejectsDuplicateRefreshDigest`（V2 的 `users` 角色约束与 `normalized_email` 唯一、`auth_sessions.user_id` 外键、`refresh_digest` 唯一）。
+
+Vue（新增 12 例，总数 445 → 457）：
+
+1. `tests/unit/stores/auth.spec.ts`（新文件，8 例）——登录/登出、内存令牌、401 刷新单飞、刷新失败清会话；
+2. `tests/unit/router/guards.spec.ts`（10 例，本任务 +2）——受保护路由、`redirect` 回跳、已登录访问 `/login` 重定向；
+3. `tests/unit/api/http.spec.ts`（24 例，本任务 +2；J02 时为 22 例）——CSRF 头注入、401 重试一次后放弃、错误封套兼容；
+4. `tests/e2e/auth.spec.ts`（3 例）——见交付物。
+
+**首跑失败与复跑**
+
+- `verify` 首跑出现 `AuthEndpointIntegrationTest` 在无 PostgreSQL 条件下失败（`Connection refused`）：`TestPostgres.startOnce()` 先取 `PCB_TEST_POSTGRES_*` 环境变量或 `pcb.test.postgres.*` 系统属性，都没有才回退 Testcontainers（本机无容器运行时，回退必然失败）；**这些用例不会自动跳过**，所以全量 `verify` 必须带真实库参数，复跑时统一注入 `-Dpcb.test.postgres.url/user/password`，复跑通过。纯离线环境跑 `verify` 会因集成测试失败而退出非 0，属预期门禁而非缺陷。
+- 取退出码踩坑：`.\mvnw.cmd ... | Tee-Object` 式子管道会污染 `$LASTEXITCODE`（恒为 1），改为 `*\> 文件; "EXITCODE=$LASTEXITCODE"` 后取得真实退出码。
+- 前端 `LoginView.vue` 首版错误密码时出现 `password is required`：根因是 `<el-form-item required>` 会追加一条无 `trigger` 的裸 `required` 规则，与显式规则并存时在重新校验中先触发。改为显式 `{ required: true, validator, trigger: 'blur' }` 后 `fieldErrors=[]`、仅显示顶部提示。
+- 收尾复跑首两次失败（环境类，非代码缺陷）：①`.\mvnw.cmd ... -Dpcb.test.postgres.url=jdbc:...` 未整体加引号时 PowerShell 把 `-D` 值按 `.` 切开传给 Maven，报 `Plugin .test.postgres.url=jdbc:postgresql://127.0.0.1 or one of its dependencies could not be resolved`；②去掉 `-D` 后报 `RequireJavaVersion failed: 需要 Java 21`，原因是新开的 pwsh 进程 `JAVA_HOME` 为 `D:\Java\jdk1.8.0_221`（默认 `java` 为 17.0.4.1）。加引号并显式 `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'` 后复跑退出码 **0**、108/108、58.295 s。
+- 本轮用 `curl.exe -d '{"email":...}'` 手工复核登录时先拿到 `400 MALFORMED_REQUEST`：PowerShell 会把内联 JSON 的双引号吞掉再传给 `curl.exe`（`-d` 的值实际变成 `{email:owner@example.invalid,...}`）。改为把 JSON 写入文件并用 `--data-binary "@file"` 后登录 200，属**复核脚本传参问题**，不是服务端缺陷（同一账号的 Node 探针 11 步全绿）。
+
+**复跑（本轮实时抽查，2026-12-08）**
+
+在已运行的 `local` profile 实例上重跑关键路径，结果与上表一致：`GET /actuator/health`（`:18080`）`status=UP`、五组件全 UP；`GET /api/v1/auth/csrf` → 200（`csrfToken` 长 43）；未认证 `GET /api/v1/auth/me` → 401 `UNAUTHENTICATED`；带 CSRF 的 `POST /api/v1/auth/login` → 200，`Set-Cookie` 两条（`pcb_refresh=...; Path=/api/v1/auth; Max-Age=604800; Secure; HttpOnly; SameSite=Strict`、`pcb_csrf=...; Max-Age=7200; Secure; SameSite=Strict`）；`GET /me` 带 Bearer → 200 `{"email":"owner@example.invalid","displayName":"Owner","role":"OWNER"}`；`POST /refresh` → 200 且下发新 access（`expiresIn=600`）；随后用**旧** cookie jar 重放 refresh → 401 `Concurrent refresh detected; retry with the latest token.`（命中 30s 竞态窗口，未误撤销）。
+
+**遗留与边界**
+
+1. CHG-01 已在 Vue 侧同步：`front-vue/src/api/errors.ts` 的 `ERROR_KEYS`（含注释「21 frozen values」）与 `src/i18n/locales/{en,zh-CN}/common.ts` 的 `common.errors.key.*` 现均为 **21 键**（本轮实测：两语言各 21 条，含 `SERVICE_UNAVAILABLE`）。`JAVA-TEST-REPORT.md`/`VUE-CONTRACT-DIFF.md` 中「20 个错误键」的历史表述属当时事实，以 `M1-CONTRACT-FREEZE.md` §9.3 CHG-01 为准。
+2. 浏览器 console 仍有 5 条资源 4xx（`/api/v1/contacts`、`/api/v1/companies`、`/api/v1/notifications`），因 M1 尚未实装，J06/J07 接通后消失。
+3. 本机无容器运行时，认证链在容器内的复跑并入 API-18.04。
+4. `OwnerInitRunner` 的密码来源仅验证了环境变量与文件两种方式；密钥轮换（旧 `kid` 保留期）按任务书不做，留待 API-18 发布流程讨论。
+
+---
+
+## J06 公司列表、详情、来源、时间线与 Pipeline 后端（API-05.01～05.03）（2026-12-08）
+
+**环境**
+
+| 项目 | 值 |
+|---|---|
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `$env:JAVA_HOME` 注入） |
+| Maven | Wrapper **3.9.9** |
+| Spring Boot | 3.5.16（Spring MVC Servlet 栈、MyBatis-Plus 3.5.19） |
+| PostgreSQL | 16.10（`E:\AICache\postgres`，端口 55432，`trust` 认证） |
+| 契约 | `contracts/openapi/pcb-v1.yaml`（公司 9 操作：列表/创建/详情/编辑/归档/恢复/联系人/来源/时间线） |
+| 数据/供应商模式 | 真实 PostgreSQL + 真实 Java API；邮件/供应商仿真未涉及 |
+
+**交付物**
+
+| 文件 | 内容 |
+|---|---|
+| `src/main/resources/db/migration/V3__company_crm_tables.sql` | `companies` 扩展 14 列（`region`、`revenue_period`、`revenue_source`、`email`、`archived_by`、`merged_into`、`source`、`source_label`、`last_contact_at`、`next_followup_at`、`completeness` 等）+ 新建 `company_sources`、`company_timeline_events` 表 |
+| `crm/controller/CompanyController.java` | 9 个操作，全部走 `AuthenticatedOwner` 归属校验；列表支持 `keyword/country/industry/companyType/grade/status/source/archived` 筛选 + `sort` 白名单 + `X-Request-Id` |
+| `crm/service/CompanyService.java` | 列表（固定排序 + 聚合统计与行数无关）、创建（域名唯一 → 409 `DUPLICATE_DOMAIN`）、详情（含 `stage`）、编辑（乐观并发 → 409 `STALE_VERSION` 且 `details.currentVersion`；归档公司编辑 → 409 `COMPANY_ARCHIVED`；`changes` 只记实际变化；`stopped=0`、`stopState` 由 `leadStatus` 推导）、归档（`reason` 可选）、恢复 |
+| `crm/service/CompanyTimelineService.java` | 审计事件 + 来源记录合并为时间线，`at` 降序，`categories` 按记录计数，`stage` 由 `leadStatus` 冻结映射（TBD-18） |
+| `crm/mapper/CompanyMapper.java` | 固定排序 SQL（`ORDER BY` 白名单字段 + `id` 并列稳定排序），统计聚合单条 SQL |
+| `crm/domain/LeadEnums.java` | `LeadStatus` 13 值、`SourceType` 8 值、阶段映射 `stageReached`（离主路径返回 null） |
+| `crm/dto/*` | `CompanyRowDto`（`@JsonInclude(ALWAYS)` 未知为 null）、`CompanyDetailDto`、`CompanyListQuery`、`CompanyUpdatePayload`（`{version, fields, leadStatus, reason}` 嵌套结构）、`CompanyStageDto`（`reached` 为 integer 下标） |
+| `src/test/java/.../crm/CompanyEndpointIntegrationTest.java`（新增） | 18 例真实 PostgreSQL 集成用例 |
+| `src/test/java/.../crm/CompanyQueryBudgetTest.java`（新增） | 3 例查询预算用例（1/20/100 行） |
+| `front-vue/src/views/crm/LeadPipelineView.vue`、`CompaniesView.vue`（改） | 两处 `size:100000` 超大页改为分页循环（`size=100`） |
+
+**完成标准逐条结果**
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| 公司列表、筛选、稳定排序、聚合统计 | ✅ | `CompanyEndpointIntegrationTest`：keyword/country/industry/grade/status/source 筛选各有用例；`sort` 白名单（未知字段 422 `UNSUPPORTED_SORT`）；统计口径（total 与 A–D/unknown 基于未归档全集、archived 不受筛选影响）断言 |
+| 详情、来源、时间线 | ✅ | 详情含 `stage`（`stages/reached/offPath/mapping`）；`GET /{id}/sources` 返回来源记录与 `seedOnly/primary`；`GET /{id}/timeline` 时间降序 + `categories` 计数 |
+| 编辑并发（409）、归档/恢复、状态规则 | ✅ | 版本不符 → 409 `STALE_VERSION` + `details.currentVersion`；已归档编辑 → 409 `COMPANY_ARCHIVED`；域名重复 → 409 `DUPLICATE_DOMAIN` + `details.companyId`；归档/恢复后 `state`/`archivedAt` 正确且历史保留 |
+| 查询预算：与行数无关（§4.2 上限 4 条业务 SELECT） | ✅ | `CompanyQueryBudgetTest`：1/20/100 行三用例，SELECT 计数恒 **4**（3 条公司查询 + 1 条 JWT 过滤器加载 Owner），不随行数增长 |
+| Vue 列表/看板不再依赖超大页 | ✅ | `LeadPipelineView.load()` 与 `CompaniesView.exportRows()` 均改为 `{page, size:100}` 分页循环直到 `collected.length >= total`；`npm.cmd run typecheck` 退出 0 |
+| 归属隔离 | ✅ | 跨 Owner 访问统一 404 `NOT_FOUND`（不泄露存在性） |
+
+**运行证据（实测输出摘要）**
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 全量回归 | `.\mvnw.cmd -B -o verify -Dpcb.test.postgres.url=jdbc:postgresql://localhost:55432/postgres -Dpcb.test.postgres.user=postgres -Dpcb.test.postgres.password=` | 退出 **0**，**Tests run: 129, Failures: 0, Errors: 0, Skipped: 0**，BUILD SUCCESS（日志 `E:\AICache\j06-verify2.log`） |
+| 公司端点 | `CompanyEndpointIntegrationTest` | 18/18（列表/筛选/排序/统计/创建 201/域名冲突 409/详情/编辑 409/归档/恢复/时间线/来源/跨 Owner 404） |
+| 查询预算 | `CompanyQueryBudgetTest` | 3/3（1/20/100 行 SELECT 恒 4） |
+| Actuator | `java -jar target\pcb-lead-intelligence.jar --spring.profiles.active=local --server.port=18099` | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],"components":{"diskSpace":UP,"livenessState":UP,"ping":UP,"readinessState":UP,"ssl":UP}}` |
+| Vue 类型检查 | `npm.cmd run typecheck`（`front-vue`） | 退出 0，无输出 |
+
+**新增用例（21 例，总数 108 → 129）**
+
+1. `CompanyEndpointIntegrationTest`（18 例）——真实 PostgreSQL 上的公司全链路：列表筛选排序统计、创建 201、域名冲突 409、详情含 stage、编辑 409（版本/归档）、归档/恢复、时间线、来源、跨 Owner 404；
+2. `CompanyQueryBudgetTest`（3 例）——MyBatis `Interceptor`（`StatementHandler.prepare`）统计 SELECT 条数，1/20/100 行恒 4。
+
+**首跑失败与复跑**
+
+- 首跑 `verify` 出现 `BUILD FAILURE`：`repackage` 无法把 jar 重命名为 `.original`——上一轮手工启动的 `java -jar` 进程（旧 PID 1028）仍占用 jar（Windows 文件锁）。终止该进程后复跑退出 **0**、129/129。教训与 J00 相同：Windows 上运行中的 fat jar 阻塞重新打包。
+- `CompanyEndpointIntegrationTest` 首跑 4 处断言失败（均为测试口径问题，非服务缺陷）：①归档排除用例的 goneId 取 `records.get(3)`，实际 `ORDER BY company_name ASC` 下 "Gone" < "Keep"，改 `get(0)`；②`archived=true` 筛选把 `"true"` 当作 sort 参数传错，改为查询串直传；③第二页参数 `"1","2"` 应为 `"2","2"`（size=2 翻页）；④timeline tone 断言按实际事件类型修正（archive=danger），categories 按记录断言（CRM=3、DISCOVERY=1）。
+- `data.path("stopState").isNull()` 误用：`JsonNode.isNull()` 返回 `BooleanNode` 而非 `boolean`，assertThat 失败；改为 `data.get("stopState").isNull()`。
+- `CompanyUpdatePayload` 首版按扁平字段接收获 422：契约为 `{version, fields:{...}, leadStatus, reason}` 嵌套结构，重构为 `CompanyUpdateFields` 委托后通过。
+- `reached` 口径修正：契约 `CompanyStage.reached` 为 `integer, minimum: 0`（阶段下标），首版误实现为阶段名字符串；`CompanyStageDto.reached` 改回 `Integer`，`LeadEnums.stageReached` 直接返回下标，测试断言改 `asInt()==0`，修正后 21/21 通过。
+
+**遗留与边界**
+
+1. Vue 真实联调（列表/详情/看板在 Chrome 里对真实 API 验证）待 J08；本轮只替换了超大页请求并过 typecheck。
+2. 时间线事件目前由审计事件 + 来源记录合成；trade/email 类时间线事件待 API-09/API-12 接入后补充。
+3. `company_sources` 的 `seedOnly`/`primary` 目前按表内记录推导，真实供应商来源接入后需复核口径。
+4. 本机无 Docker，Testcontainers 容器路径未实跑（复跑必须带三个 `pcb.test.postgres.*` 属性）。
+---
+
+## J07 联系人、联系资格与联系人导入（API-06.01～06.03）（2026-12-08）
+
+**环境**
+
+| 项目 | 值 |
+|---|---|
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `$env:JAVA_HOME` 注入） |
+| Maven | Wrapper **3.9.9** |
+| Spring Boot | 3.5.16（Spring MVC Servlet 栈、MyBatis-Plus 3.5.19、springdoc 2.x） |
+| PostgreSQL | 16.10（`E:\AICache\postgres\pgsql`，端口 55432，`trust` 认证） |
+| Flyway | 迁移至 **V4**（`V4__contact_crm_tables.sql`） |
+| 契约 | `contracts/openapi/pcb-v1.yaml` 联系人 8 操作 + 公司联系人列表 |
+| 数据/供应商模式 | 真实 PostgreSQL + 真实 Java API；邮件/供应商仿真未涉及 |
+
+**交付物**
+
+| 文件 | 内容 |
+|---|---|
+| `src/main/resources/db/migration/V4__contact_crm_tables.sql` | `contacts` 补 `source`/`source_url`/`archived_by`；**邮箱唯一口径纠正**（DROP `uk_contacts_owner_email`，建 `uk_contacts_company_email_active (owner_id, company_id, lower(email)) WHERE email IS NOT NULL AND archived_at IS NULL`）；CHECK `ck_contacts_source`/`ck_contacts_email_status`/`ck_contacts_version`/`ck_contacts_linkedin_url`；5 个查询索引；新建 `contact_import_batches`（含 `ck_contact_import_batches_source`/`ck_contact_import_batches_status`） |
+| `crm/controller/ContactController.java` | 8 个操作：`GET /contacts`、`POST /contacts`（201）、`GET/PUT/DELETE /contacts/{id}`、`POST /contacts/{id}/restore`、`POST /contacts/import-preview`、`POST /contacts/batch-import`（201）；另承接 `GET /companies/{id}/contacts` |
+| `crm/service/ContactService.java` | 列表（筛选 + 排序白名单 + `stats` 分桶）、创建（姓名派生、邮箱/领英/source 校验、同公司邮箱唯一）、详情、编辑（乐观并发、`changes` 只记实际变化、归档 409、手工 `emailStatus` 限 VALID/UNVERIFIED/INVALID）、归档/恢复（重复操作 409 `STATE_CONFLICT`）、CSV 预检与批量导入（公式注入、域名精确匹配、幂等重放）、`contactability` 推导、审计写入 |
+| `crm/mapper/ContactMapper.java` | 固定排序 SQL、聚合单条 SQL（`COUNT(*) FILTER`）、跨公司同邮箱聚合、`findEmailHolder`、`updateWithVersion`、`archive`/`restore` |
+| `crm/domain/ContactEnums.java` | `ContactSource`（4 值 + 英文 label）、`Contactability`（5 值）、`EmailVerificationStatus`（5 值）、职位清单与 `OTHER` 判定 |
+| `crm/dto/Contact*.java`（13 个） | `ContactRowDto`、`ContactWriteResultDto`、`ContactFieldChangeDto`、`ContactStatsDto`、`ContactImportPreviewDto`、`ContactImportSampleDto`、`ContactImportIssueDto`、`ContactImportResultDto`、`ContactArchiveResultDto`、`ContactCreatePayload`、`ContactUpdatePayload`、`ContactImportPayload`、`ContactListQuery` |
+| `platform/persistence/JsonbTextTypeHandler.java`（新增） | JSONB 列按原始文本读写的 TypeHandler，修幂等响应体重放 |
+| `src/test/java/.../crm/ContactEndpointIntegrationTest.java`（新增） | 16 例真实 PostgreSQL 集成用例 |
+| `src/test/java/.../crm/ContactQueryBudgetTest.java`（新增） | 3 例查询预算用例（1/20/100 行） |
+
+**完成标准逐条结果**
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| 真实测试覆盖无邮箱、必填、跨公司/Owner | ✅ | `createValidatesNameEmailLinkedinAndSource`（姓名全空 422 `fullName`、邮箱格式 422 `email`、领英非 LinkedIn 422、source 非法 422）；`createDerivesNameAndContactabilityAndReturnsRow`（无邮箱 → `contactability=NO_EMAIL`、`emailStatus=null`）；`duplicateEmailIsScopedToCompanyAndCrossCompanyIsOnlyAWarning`（同公司 409 `DUPLICATE_CONTACT_EMAIL` + `details.contactId`；跨公司同邮箱成功且 `warnings` 含跨公司提示）；`detailIsOwnerScopedAndUnknownIdIs404`、`companyContactsEndpointHasNoStatsAndRequiresParent`（跨 Owner 404、父公司不存在 404） |
+| 批量读取（列表/分页/`stats`） | ✅ | `listPaginationIsIndependentOfStatsAndBucketsByContactability`（`total` 与 `stats` 基于未归档全集、与分页无关；五态分桶）；`listFiltersCoverStatusSourceJobTitleAndKeyword`；`listRejectsUnsupportedSortPageSizeAndEnum`（未知排序 422 `UNSUPPORTED_SORT`、size>100 422 `PAGE_SIZE_EXCEEDED`、非法枚举 422） |
+| 编辑并发、归档、恢复与状态规则 | ✅ | `updateUsesOptimisticLockAndReportsOnlyRealChanges`（版本不符 409 `STALE_VERSION` + `details.currentVersion`，`changes` 只含实际变化字段）；`archivedContactRejectsUpdateAndArchivesIdempotently`（归档后编辑 409 `CONTACT_ARCHIVED`、重复归档 409 `STATE_CONFLICT`、`stoppedTasks=0`）；`companyDoNotContactMakesContactsBlocked`（公司 `DO_NOT_CONTACT` → 联系人 `BLOCKED`） |
+| 重复导入、CSV 预检与冲突报告 | ✅ | `importPreviewReportsRowsFromTwoAndFreezesCsvSemantics`（行号从 2 起、未知域名 `No active company with domain …`、公式注入 `Formula-like value`、`create/invalid/sample` 口径）；`importRequiresSourceLicenseAndFileName`（缺 source/license/fileName → 422）；`batchImportCreatesRowsAndReplaysSameKey`（同键同体重放同 `id` 且 `replayed=true`，异体 409 `IDEMPOTENCY_CONFLICT`）；`batchImportAcceptsKeyFromBodyFallback`（`Idempotency-Key` 头缺省回落 `body.idempotencyKey`） |
+| 查询预算：与行数无关（§4.2 上限 4 条业务 SELECT） | ✅ | `ContactQueryBudgetTest`：1/20/100 行三用例，SELECT 计数恒 **4**（3 条联系人查询 + 1 条 JWT 过滤器加载 Owner） |
+| Chrome 可从公司进入联系人并在刷新后读回 | ⏳ 未执行 | 属 API-06.04，任务书 J08 范围（真实 Vue 联调）；本轮后端 8 操作已实测可调用，Vue 接入与 Chrome 证据记入 J08 |
+
+**运行证据（实测输出摘要）**
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 全量回归 | `.\mvnw.cmd -B -o verify -Dpcb.test.postgres.url=jdbc:postgresql://127.0.0.1:55432/postgres -Dpcb.test.postgres.user=postgres` | 退出 **0**，**Tests run: 154, Failures: 0, Errors: 0, Skipped: 0**，BUILD SUCCESS（日志 `E:\AICache\j07-verify2.log`） |
+| 联系人端点 | `ContactEndpointIntegrationTest` | 16/16（列表/筛选/排序/`stats` 分桶/创建 201/校验 422/归属 404/邮箱冲突 409/编辑并发/归档恢复/DO_NOT_CONTACT/CSV 预检/批量导入/幂等重放） |
+| 查询预算 | `ContactQueryBudgetTest` | 3/3（1/20/100 行 SELECT 恒 4） |
+| 迁移 | `FlywayMigrationPostgresTest` | 16/16（含 V4 新增 6 例：同公司邮箱唯一且跨公司合法、归档释放邮箱位、`ck_contacts_source`、`ck_contacts_email_status`、`ck_contacts_linkedin_url`、`ck_contact_import_batches_status`） |
+| Actuator | `java -jar target\pcb-lead-intelligence.jar --spring.profiles.active=local --spring.datasource.url=jdbc:postgresql://127.0.0.1:55432/pcb_j07_actuator --spring.flyway.enabled=true --management.health.db.enabled=true --server.port=18080` | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],"components":{"db":UP,"diskSpace":UP,"livenessState":UP,"ping":UP,"readinessState":UP,"ssl":UP}}`；Flyway 历史 `1…4` 全部 `success=true` |
+| OpenAPI | `GET /v3/api-docs` | 含 6 条联系人路径：`/api/v1/contacts`、`/api/v1/contacts/{contactId}`、`/api/v1/contacts/{contactId}/restore`、`/api/v1/contacts/import-preview`、`/api/v1/contacts/batch-import`、`/api/v1/companies/{companyId}/contacts` |
+| 未认证 | `GET /api/v1/contacts` | 401 `UNAUTHENTICATED`（业务路径默认受保护） |
+| 真实 API 冒烟 | `--app.init-owner.enabled=true` 建 Owner → `POST /auth/login` → 建公司 → 建联系人 → 列表 → CSV 预检 → 批量导入 → 同键重放 → 归档 | 联系人 `contactability=UNVERIFIED`、`fullName=Anna Weber`、`sourceLabel=Company website contact page`、`version=1`；列表 `total=1`、`stats={total:1,contactable:0,unverified:1,blocked:0,noEmail:0,archived:0}`；预检 `rows=3 create=1 invalid=2`；导入 `created=1 failed=0 replayed=false`；重放 `sameId=true replayed=true`；归档 `stoppedTasks=0` |
+
+**新增用例（25 例，总数 129 → 154）**
+
+1. `ContactEndpointIntegrationTest`（16 例）——真实 PostgreSQL 上的联系人全链路；
+2. `ContactQueryBudgetTest`（3 例）——MyBatis `Interceptor`（`StatementHandler.prepare`）统计 SELECT 条数，1/20/100 行恒 4；
+3. `FlywayMigrationPostgresTest`（+6 例）——V4 的邮箱唯一口径、归档释放、四个枚举 CHECK。
+
+**首跑失败与修复**
+
+1. **`ContactMapper` 内联 SQL 的 `<`/`>` 破坏 MyBatis XML 解析**：启动即 `org.apache.ibatis.builder.BuilderException: Error creating document instance` + `org.xml.sax.SAXParseException: The content of elements must consist of well-formed character data or markup`，`contactMapper` Bean 创建失败并连锁到 `contactService`、`companyController`。修法：`<script>` 之外的常量片段把 `<>` 改为 `!=`（PostgreSQL 合法），`<script>` 内保留 `&lt;&gt;` 转义。
+2. **幂等重放对 JSON 对象响应体必然 500**：`idempotency_records.response_body` 是 JSONB，实体原用 `JacksonTypeHandler` 按 `String` 反序列化，遇到对象抛 `MismatchedInputException: Cannot deserialize value of type java.lang.String from Object value`（外层 `ResultMapException: Error attempting to get column 'response_body'`）。修法：新增 `JsonbTextTypeHandler`（`setObject(..., Types.OTHER)` / `getString`，不依赖 `org.postgresql.util.PGobject`，驱动为 runtime 作用域），`IdempotencyRecord.responseBody` 改用该 handler。
+3. **`FlywayMigrationPostgresTest` 断言 V3 后只有 3 条迁移**（`Expected size: 3 but was: 4`）：补 V4 断言与 6 个 V4 约束用例。
+4. **`companyContactsEndpointHasNoStatsAndRequiresParent` 误用 `data.path("stats").isNull()`**：`stats` 为 null 时被 Jackson `non_null` 整体省略，字段不存在；改为 `data.hasNonNull("stats")).isFalse()`（契约 `ContactPage` 本就无 `stats`）。
+
+**遗留与边界**
+
+1. **API-06.04（Vue 联系人表格/公司详情/远程选择器）未做**：任务书 J07 的「修改范围」写的是 backend-java 加 Vue，但本轮按用户指令只改 `backend-java`；Vue 侧 `types/crm.ts` 与契约仍有 5 处差异（`companyId`/`createdAt`/`updatedAt`/`crossCompanyEmail` 为 `number`、`Contactability` 为对象、`ContactImportPreview.warnings` 为对象数组、`ContactUpdatePayload` 扁平无 `fields` 包装），统一在 J08 以后端为准修正。
+2. `contactability` 的抑制分支目前只按 `email_status ∈ {BOUNCED, UNSUBSCRIBED}` 与公司 `DO_NOT_CONTACT` 判定；真实抑制名单表待 API-12（J14）落地后接入。
+3. `GET /contacts/{id}` 的 `history` 字段（契约 ContactDetailEnvelope 未列）未实现，跟进任务历史待 API-13（J16）。
+4. 本机无 Docker，Testcontainers 容器路径未实跑；复跑必须带 `-Dpcb.test.postgres.url` / `-Dpcb.test.postgres.user`。

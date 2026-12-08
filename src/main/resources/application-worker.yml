@@ -1,0 +1,20 @@
+# Worker 角色：无 Servlet 容器，靠非守护线程常驻；Kafka 监听器在此角色启用。
+spring:
+  main:
+    keep-alive: true
+  flyway:
+    enabled: false
+  kafka:
+    listener:
+      auto-startup: ${KAFKA_LISTENER_AUTO_STARTUP:true}
+
+management:
+  # 非 Web 进程不暴露 HTTP 端点；运维通过进程存活与日志判断。
+  endpoints:
+    web:
+      exposure:
+        include: none
+
+logging:
+  level:
+    com.pcb.leadintelligence: INFO

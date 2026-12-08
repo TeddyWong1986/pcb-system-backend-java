@@ -1,0 +1,22 @@
+# 迁移角色：只跑 Flyway，完成后进程自然退出。
+# 调用方必须显式给出 DB_URL / DB_USERNAME / DB_PASSWORD；这里不提供任何默认凭据。
+spring:
+  main:
+    keep-alive: false
+    web-application-type: none
+  flyway:
+    enabled: true
+    clean-disabled: true
+  # 迁移进程不需要大连接池，避免占用生产连接预算。
+  # 至少 2 条连接：Flyway 迁移持有 1 条时，MyBatis/Flyway 校验链上的其它 Bean
+  # （IdempotencyRecordMapper、CompanyMapper）仍可能各取 1 条，池为 1 会在启动阶段超时。
+  datasource:
+    hikari:
+      maximum-pool-size: 2
+      minimum-idle: 0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: none

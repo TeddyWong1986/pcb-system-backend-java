@@ -1,0 +1,30 @@
+# 骨架 profile：无 PostgreSQL / Redis / Kafka 也能启动，用于验证装配与 liveness/readiness。
+# 真实依赖的就绪、迁移、限流与消费分别在 J03、J05、J09 接入并验收。
+spring:
+  flyway:
+    enabled: false
+
+management:
+  endpoint:
+    health:
+      # 骨架期允许直接读取健康明细，便于本地排查；生产 profile 保持 never。
+      show-details: always
+  health:
+    # 骨架期没有外部依赖，关闭会主动连接的检查项，否则 readiness 恒为 DOWN。
+    db:
+      enabled: false
+    redis:
+      enabled: false
+    kafka:
+      enabled: false
+
+logging:
+  level:
+    com.pcb.leadintelligence: DEBUG
+
+app:
+  auth:
+    cookies:
+      # 本地是 http://localhost 直连，浏览器不会为明文连接回传 Secure cookie；
+      # 生产与 staging 一律保持 true（application-prod.yml 不覆盖，走默认值）。
+      secure: false

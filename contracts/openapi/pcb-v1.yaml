@@ -1,0 +1,3598 @@
+openapi: 3.0.3
+info:
+  title: PCB Lead Intelligence API
+  version: 0.1.0
+  description: |
+    本文件是 M1 冻结契约，运行时文档由 springdoc 生成，两者需机器比对。
+
+    契约基线：api-integration/M1-CONTRACT-FREEZE.md（§4 冻结接口清单、§3 错误键、§5 枚举、§2 D-M1-xx）
+    与 api-integration/API-CONTRACT.md（封套、X-Request-Id、分页、排序、幂等、认证语义）。
+
+    通用约定：
+    - 成功封套 {code, message, data, timestamp}；code 恒为 200，即使 HTTP 状态为 201（创建）或 202。
+    - 失败使用真实 HTTP 4xx/5xx，body 同构，另含 details.errorKey（21 值冻结枚举）。
+    - 传输层资源 ID 一律为不透明字符串（D-M1-05），不得按数字解析。
+    - 时刻一律 ISO 8601 UTC（D-M1-06），如 2026-12-07T09:53:38Z；纯日期用 YYYY-MM-DD。
+    - 金额为十进制字符串 + 独立币种字段（D-M1-08）；未知为 null，绝不用 0 或 '' 代替（D-M1-09）。
+    - 响应对象字段恒存在，未知/无值为 null，空集合为 []。
+
+    URL 约定：本文件所有 path 写全 /api/v1 前缀，servers.url 只写 /，二者不矛盾，
+    便于 grep 与运行时 springdoc 输出做机器比对。
+  contact:
+    name: PCB Lead Intelligence
+
+servers:
+  - url: /
+    description: 同源部署（Nginx 反代 /api/v1）；Vite 开发模式经代理转发原始 /api/v1 前缀
+
+tags:
+  - name: 认证
+    description: CSRF、登录、会话恢复、刷新、退出（D-M1-01～04、D-M1-27）
+  - name: 公司
+    description: 公司列表/详情/编辑/归档/恢复/子资源（D-M1-14、D-M1-18、D-M1-19）
+  - name: 联系人
+    description: 联系人列表/详情/编辑/归档/恢复/CSV 导入（D-M1-15、D-M1-21、D-M1-22）
+  - name: Dashboard
+    description: M1 最小 Dashboard 计数与活动流（TBD-17 口径冻结于 §4.4）
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/auth/csrf:
+    get:
+      tags: [认证]
+      summary: 取 CSRF token（打开登录页时调用）
+      operationId: getCsrfToken
+      description: |
+        匿名可调用。返回 csrfToken，并下发与之绑定的 cookie；后续写操作需把 token 回填到
+        X-CSRF-Token 请求头（API-CONTRACT §3、D-M1-27）。
+      security: []
+      responses:
+        '200':
+          description: CSRF token 与绑定 cookie
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfResultEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/login:
+    post:
+      tags: [认证]
+      summary: 登录并签发 access token 与 refresh cookie
+      operationId: login
+      description: |
+        凭据错误统一返回 400 INVALID_CREDENTIALS，不区分邮箱还是密码错。
+        成功时 body 只含 user/accessToken/expiresIn，refresh token 仅经 HttpOnly Cookie 下发（D-M1-27）。
+        登录错误的字段明细走 details.fieldErrors[]，不再用 details.field（D-M1-25）。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      requestBody:
+        required: true
+        description: 登录凭据。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginPayload'
+            example:
+              email: owner@example.invalid
+              password: '<password>'
+      responses:
+        '200':
+          description: 登录成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResultEnvelope'
+              examples:
+                loginSuccess:
+                  summary: 登录成功（accessToken 已截断）
+                  value:
+                    code: 200
+                    message: success
+                    data:
+                      user:
+                        email: owner@example.invalid
+                        displayName: Owner
+                        role: OWNER
+                      accessToken: '<access-jwt>'
+                      expiresIn: 600
+                    timestamp: '2026-12-07T09:53:38Z'
+        '400':
+          description: 邮箱或密码错误（不区分哪个错）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: 400
+                message: Invalid email or password.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: INVALID_CREDENTIALS
+        '422':
+          description: 邮箱格式或密码不合法。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '429':
+          description: 登录尝试超限，响应带 Retry-After。
+          headers:
+            Retry-After:
+              description: 建议重试秒数。
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: 429
+                message: Too many login attempts.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: RATE_LIMITED
+                  retryAfterSeconds: 60
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/me:
+    get:
+      tags: [认证]
+      summary: 读取当前会话用户（刷新恢复、路由守卫）
+      operationId: getCurrentUser
+      description: Bearer 校验通过后返回当前用户。令牌缺失、过期、签名无效、会话已撤销一律 401 UNAUTHENTICATED，前端据此回登录页。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 当前用户资料
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthUserEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [认证]
+      summary: 用 refresh cookie 轮换 access token
+      operationId: refreshToken
+      description: |
+        校验 refresh cookie 与 X-CSRF-Token 后原子轮换，返回新 accessToken 并下发新 cookie。
+        旧 refresh token 立即失效；多标签并发刷新由前端 Web Locks 单飞，若仍撞车按 401 UNAUTHENTICATED
+        处理并回登录页（API-CONTRACT §4）。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: 轮换成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshResultEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [认证]
+      summary: 退出并撤销当前会话
+      operationId: logout
+      description: 按会话标识撤销并清除 refresh cookie，data 恒为 null；重复退出可安全重放。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: 已撤销（data 为 null，字段仍存在）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NullEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/companies:
+    get:
+      tags: [公司]
+      summary: 公司列表（筛选、排序、分页、统计）
+      operationId: listCompanies
+      description: |
+        stats 口径冻结：total 与 A–D/unknown 基于当前筛选条件下未归档公司全集，与分页无关；
+        archived 为归档公司总数且不受筛选影响。查询预算最多 4 条业务 SELECT，与行数无关。
+        空字符串参数一律视为未传（D-M1-17）。
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+        - $ref: '#/components/parameters/CompanySortParam'
+        - name: keyword
+          in: query
+          required: false
+          description: 按公司名/域名/邮箱模糊匹配。
+          schema:
+            type: string
+            maxLength: 200
+        - name: country
+          in: query
+          required: false
+          description: ISO 3166-1 alpha-2，映射列 country_code。
+          schema:
+            type: string
+            pattern: '^[A-Z]{2}$'
+        - name: industry
+          in: query
+          required: false
+          description: 行业精确匹配。
+          schema:
+            type: string
+        - name: companyType
+          in: query
+          required: false
+          description: 公司类型精确匹配。
+          schema:
+            type: string
+        - name: grade
+          in: query
+          required: false
+          description: 评级筛选；UNKNOWN 表示无评级（lead_grade IS NULL）。
+          schema:
+            type: string
+            enum: [A, B, C, D, UNKNOWN]
+        - name: status
+          in: query
+          required: false
+          description: 线索状态筛选。
+          schema:
+            $ref: '#/components/schemas/LeadStatus'
+        - name: source
+          in: query
+          required: false
+          description: 来源筛选。
+          schema:
+            $ref: '#/components/schemas/SourceType'
+        - $ref: '#/components/parameters/ArchivedParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 公司分页结果
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyListPageEnvelope'
+              examples:
+                success:
+                  $ref: '#/components/examples/SuccessEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [公司]
+      summary: 新建公司（HTTP 201）
+      operationId: createCompany
+      description: 必填 companyName、website、countryCode、sourceNote；域名唯一（D-M1-22）。HTTP 201，封套 code 仍为 200。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        description: 新建公司。事实必须有出处（sourceNote，DATA-SOURCE §10）。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyCreatePayload'
+            example:
+              companyName: Nordlicht Leiterplatten GmbH
+              website: https://nordlicht-pcb.example
+              countryCode: DE
+              sourceNote: Google search result, 2026-12-01
+      responses:
+        '201':
+          description: 创建成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyDetailEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: 域名已被其他公司占用，details.companyId 给出占用者。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: 409
+                message: The domain is already used by another company.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: DUPLICATE_DOMAIN
+                  companyId: '10008'
+        '422':
+          description: 字段级校验失败。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/companies/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    get:
+      tags: [公司]
+      summary: 公司详情（含 stage 阶段条）
+      operationId: getCompany
+      description: 资源不存在与跨归属统一返回 404 NOT_FOUND，不区分（D-M1-19）。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 公司详情
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyDetailEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [公司]
+      summary: 更新公司字段或线索状态（乐观锁）
+      operationId: updateCompany
+      description: |
+        必须携带 version。服务端以 id + owner_id + version 条件更新；不一致返回 409 STALE_VERSION
+        并在 details.currentVersion 给出当前值（D-M1-18）。对已归档公司编辑返回 409 COMPANY_ARCHIVED。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        description: 部分字段更新 + 可选状态变更 + 乐观锁版本。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyUpdatePayload'
+            example:
+              fields:
+                city: Dresden
+              reason: Address corrected from company registry
+              version: 3
+      responses:
+        '200':
+          description: 更新成功，返回完整详情 + changes/stopped/stopState
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyUpdateResultEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 版本冲突（STALE_VERSION）或对归档公司编辑（COMPANY_ARCHIVED）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                staleVersion:
+                  $ref: '#/components/examples/StaleVersionConflict'
+                companyArchived:
+                  summary: 公司已归档，不能编辑
+                  value:
+                    code: 409
+                    message: The company is archived.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: COMPANY_ARCHIVED
+        '422':
+          description: 字段级校验失败。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [公司]
+      summary: 归档公司（软删除，HTTP 200）
+      operationId: archiveCompany
+      description: |
+        置归档标记并停止未完成跟进任务，返回 stoppedTasks（M1 固定 0，字段保留，D-M1-20）。
+        对已归档公司再次归档返回 409 STATE_CONFLICT。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        description: 可选归档原因。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyArchivePayload'
+            example:
+              reason: Duplicate of another record
+      responses:
+        '200':
+          description: 归档成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyArchiveResultEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/companies/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    post:
+      tags: [公司]
+      summary: 恢复已归档公司
+      operationId: restoreCompany
+      description: |
+        域名已被其他公司占用返回 409 DUPLICATE_DOMAIN；未归档记录调用恢复返回 409 STATE_CONFLICT；
+        已合并记录同样 STATE_CONFLICT（TBD-08）。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: 恢复成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyDetailEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/companies/{id}/contacts:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    get:
+      tags: [公司]
+      summary: 公司详情「联系人」页签（分页）
+      operationId: listCompanyContacts
+      description: 按 companyId 过滤联系人；archived 控制是否返回归档联系人；父公司不存在时 404。
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+        - $ref: '#/components/parameters/ArchivedParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 联系人分页结果
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactPageEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/companies/{id}/sources:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    get:
+      tags: [公司]
+      summary: 公司详情「数据来源」页签
+      operationId: getCompanySources
+      description: 返回来源记录、是否仅有种子数据、主来源。seedOnly 为 true 时前端必须提示来源不足，不得伪造来源。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 来源记录
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanySourcesEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/companies/{id}/timeline:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    get:
+      tags: [公司]
+      summary: 公司详情「活动时间线」页签
+      operationId: getCompanyTimeline
+      description: 由已交付记录派生事件，按时间降序。category 过滤跨分类；非法值返回 422 UNSUPPORTED_FILTER。
+      parameters:
+        - name: category
+          in: query
+          required: false
+          description: 可选，只看某一分类；空字符串视为未传。
+          schema:
+            $ref: '#/components/schemas/TimelineCategory'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 时间线事件与分类汇总
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyTimelineEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/contacts:
+    get:
+      tags: [联系人]
+      summary: 联系人列表（筛选、排序、分页、统计）
+      operationId: listContacts
+      description: |
+        stats 口径：total/contactable/unverified/blocked/noEmail 基于当前筛选条件下未归档联系人全集，
+        与分页无关；archived 为归档总数。空字符串参数一律视为未传（D-M1-17）。
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/SizeParam'
+        - $ref: '#/components/parameters/ContactSortParam'
+        - name: keyword
+          in: query
+          required: false
+          description: 按姓名/邮箱/公司名模糊匹配。
+          schema:
+            type: string
+            maxLength: 200
+        - name: companyId
+          in: query
+          required: false
+          description: 按公司过滤（不透明字符串 ID）。
+          schema:
+            type: string
+        - name: jobTitle
+          in: query
+          required: false
+          description: 职位筛选；OTHER 表示不在职位清单内。
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          description: 邮箱状态筛选；NONE 表示无邮箱。
+          schema:
+            type: string
+            enum: [VALID, UNVERIFIED, INVALID, BOUNCED, UNSUBSCRIBED, NONE]
+        - name: source
+          in: query
+          required: false
+          description: 联系人来源筛选。
+          schema:
+            $ref: '#/components/schemas/ContactSource'
+        - name: contactability
+          in: query
+          required: false
+          description: 可联系性筛选。
+          schema:
+            $ref: '#/components/schemas/Contactability'
+        - $ref: '#/components/parameters/ArchivedParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 联系人分页结果
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactListPageEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [联系人]
+      summary: 新建联系人（HTTP 201）
+      operationId: createContact
+      description: 必填 companyId、source；姓名二选一（firstName+lastName）或直接给 fullName。同公司内邮箱唯一。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        description: 新建联系人。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactPayload'
+            example:
+              companyId: '10008'
+              firstName: Anna
+              lastName: Weber
+              jobTitle: Purchasing Manager
+              email: anna.weber@nordlicht-pcb.example
+              source: WEBSITE
+              sourceUrl: https://nordlicht-pcb.example/contact
+      responses:
+        '201':
+          description: 创建成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactWriteResultEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 所属公司已归档（COMPANY_ARCHIVED）或同公司内邮箱重复（DUPLICATE_CONTACT_EMAIL）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                duplicateEmail:
+                  summary: 同公司内邮箱已存在
+                  value:
+                    code: 409
+                    message: A contact with this email already exists in the company.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: DUPLICATE_CONTACT_EMAIL
+                      contactId: '20031'
+                companyArchived:
+                  summary: 所属公司已归档
+                  value:
+                    code: 409
+                    message: The company is archived.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: COMPANY_ARCHIVED
+        '422':
+          description: 字段级校验失败。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/contacts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    get:
+      tags: [联系人]
+      summary: 联系人详情（编辑弹窗）
+      operationId: getContact
+      description: 返回联系人行数据与历史记录；不存在或跨归属统一 404。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 联系人详情
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactDetailEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [联系人]
+      summary: 更新联系人（乐观锁）
+      operationId: updateContact
+      description: 必须携带 version；不一致 409 STALE_VERSION 并带 details.currentVersion；对归档联系人编辑返回 409 CONTACT_ARCHIVED。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        description: 联系人字段 + 乐观锁版本；changes[] 由服务端计算。
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactUpdatePayload'
+            example:
+              companyId: '10008'
+              jobTitle: Head of Procurement
+              source: MANUAL
+              version: 2
+      responses:
+        '200':
+          description: 更新成功，含 changes[]
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactWriteResultEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 版本冲突、联系人已归档或邮箱重复。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                staleVersion:
+                  $ref: '#/components/examples/StaleVersionConflict'
+                contactArchived:
+                  summary: 联系人已归档，不能编辑
+                  value:
+                    code: 409
+                    message: The contact is archived.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: CONTACT_ARCHIVED
+                duplicateEmail:
+                  summary: 同公司内邮箱已存在
+                  value:
+                    code: 409
+                    message: A contact with this email already exists in the company.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: DUPLICATE_CONTACT_EMAIL
+        '422':
+          description: 字段级校验失败。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [联系人]
+      summary: 归档联系人（软删除，HTTP 200）
+      operationId: archiveContact
+      description: 置归档标记，返回 {id}。对已归档联系人再次归档返回 409 STATE_CONFLICT。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: 归档成功，返回被归档的 id
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactArchiveResultEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/contacts/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/PathIdParam'
+    post:
+      tags: [联系人]
+      summary: 恢复已归档联系人
+      operationId: restoreContact
+      description: 返回恢复后的 ContactRow；未归档记录调用恢复返回 409 STATE_CONFLICT。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: 恢复成功
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactRowEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/contacts/import-preview:
+    post:
+      tags: [联系人]
+      summary: CSV 导入预检（不落库）
+      operationId: previewContactImport
+      description: |
+        按已提交的 rows 做逐行校验与冲突报告，返回 create/invalid/warnings/sample。
+        联系人只按网站域名精确匹配到已有公司，从不按名称匹配、从不隐式新建公司。
+        服务端不得读取本地文件路径；仅处理 rows 内容。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactImportPayload'
+            example:
+              fileName: contacts-2026-12.csv
+              rows:
+                - fullName: Anna Weber
+                  company: Nordlicht Leiterplatten GmbH
+                  email: anna.weber@nordlicht-pcb.example
+                  jobTitle: Purchasing Manager
+              delimiter: ','
+              source: CSV_IMPORT
+              license: Customer-provided export
+              idempotencyKey: imp-2026-12-07-001
+      responses:
+        '200':
+          description: 预检结果（含 invalid[] 与 warnings[]）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactImportPreviewEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: 字段级校验失败。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/contacts/batch-import:
+    post:
+      tags: [联系人]
+      summary: 提交 CSV 批量导入（幂等，HTTP 201）
+      operationId: batchImportContacts
+      description: |
+        M1 唯一幂等操作（D-M1-21）：幂等键取 Idempotency-Key 请求头（缺省回落到 body.idempotencyKey），
+        作用域 ownerId + operationId + key，窗口 ≥72h。同键同体返回原结果并带 replayed: true；
+        同键异体 409 IDEMPOTENCY_CONFLICT；同键并发处理中 409 IDEMPOTENCY_IN_PROGRESS。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactImportPayload'
+      responses:
+        '201':
+          description: 导入受理结果（replayed 标记重放）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactImportResultEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: 幂等键冲突或并发处理中。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                idempotencyConflict:
+                  summary: 同键不同体
+                  value:
+                    code: 409
+                    message: The idempotency key was reused with a different payload.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: IDEMPOTENCY_CONFLICT
+                idempotencyInProgress:
+                  summary: 同键并发处理中
+                  value:
+                    code: 409
+                    message: A request with the same idempotency key is still in progress.
+                    data: null
+                    timestamp: '2026-12-07T09:53:38Z'
+                    details:
+                      errorKey: IDEMPOTENCY_IN_PROGRESS
+        '422':
+          description: 字段级校验失败。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validationFailed:
+                  $ref: '#/components/examples/ValidationFailedExample'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/dashboard/overview:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard 概览计数（按天窗口）
+      operationId: getDashboardOverview
+      description: |
+        M1 只交付真实数据库计数：totalCompanies、totalContacts、newLeads、qualifiedLeads、activeOpportunities。
+        emails* 与 pendingReplies 在 M1 恒为 0（M3 换真实 SQL，契约形状不变）；emailsDelivered 恒为 null
+        且 deliveryEventsReliable 为 false（SMTP ACCEPTED ≠ DELIVERED，不得伪造）。
+        Delta 在基期为 0 时为 null，绝不编造百分比。definitions 承载口径文字说明（TBD-17）。
+      parameters:
+        - $ref: '#/components/parameters/DaysParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 概览计数
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardOverviewEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/leads-trend:
+    get:
+      tags: [Dashboard]
+      summary: 新增线索按日趋势
+      operationId: getLeadsTrend
+      description: 按日聚合新建公司数，返回连续日期序列（无数据的日子 count 为 0，日期仍出现）。
+      parameters:
+        - $ref: '#/components/parameters/DaysParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 趋势点序列
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeadsTrendEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/country-stats:
+    get:
+      tags: [Dashboard]
+      summary: 公司按国家分布
+      operationId: getCountryStats
+      description: 按 country_code 分组；countryName 缺失时为 null，不臆造译名。
+      parameters:
+        - $ref: '#/components/parameters/DaysParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 国家分布
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CountryStatsEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/grade-stats:
+    get:
+      tags: [Dashboard]
+      summary: 公司按评级分布
+      operationId: getGradeStats
+      description: 按 lead_grade 分组，无评级统一归入 UNKNOWN（不得用 0 分或 D 级冒充）。
+      parameters:
+        - $ref: '#/components/parameters/DaysParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 评级分布
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GradeStatsEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/source-stats:
+    get:
+      tags: [Dashboard]
+      summary: 公司按来源分布
+      operationId: getSourceStats
+      description: 按公司 source 分组；attribution 说明来源归属口径。CSV/manual 归入 OTHER。
+      parameters:
+        - $ref: '#/components/parameters/DaysParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 来源分布
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceStatsEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/conversion:
+    get:
+      tags: [Dashboard]
+      summary: 线索状态到漏斗阶段的转化
+      operationId: getConversionStats
+      description: 由 leadStatus 经冻结映射得到阶段计数；excluded 为未入漏斗的公司数（LOST/NURTURE/DO_NOT_CONTACT，TBD-18）。
+      parameters:
+        - $ref: '#/components/parameters/DaysParam'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 漏斗阶段
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversionStatsEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/followup-stats:
+    get:
+      tags: [Dashboard]
+      summary: 跟进统计（M1 空壳）
+      operationId: getFollowupStats
+      description: |
+        M1 无跟进表，三个数组恒为 []、counts 三项恒为 0——这是「已确认没有」而非未知，
+        因此用 0 与 [] 表达；M3 换真实查询，契约形状不变。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 跟进统计空壳
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowupStatsEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/dashboard/pending-replies:
+    get:
+      tags: [Dashboard]
+      summary: 待回复计数（M1 空壳）
+      operationId: getPendingReplies
+      description: M1 无真实邮件链路，count 恒为 0（已确认没有，不是未知）。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 待回复计数
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingRepliesEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/activities:
+    get:
+      tags: [Dashboard]
+      summary: 最近活动流
+      operationId: listActivities
+      description: 由已交付记录派生，按时间降序；data 为数组（无活动时为 []）。
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限，默认 10，最大 50。
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 活动列表
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityListEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/notifications:
+    get:
+      tags: [Dashboard]
+      summary: 顶栏铃铛通知
+      operationId: listNotifications
+      description: PENDING_REPLIES 在 M1 恒为 count 0；无通知时 data 为 []。
+      parameters:
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: 通知列表
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationListEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Authorization: Bearer <accessToken>。accessToken 只存内存，最短有效期为 expiresIn 秒；
+        过期后由 POST /api/v1/auth/refresh 轮换，refresh token 只经 HttpOnly Cookie 传输。
+
+  parameters:
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: 页码，从 1 起（D-M1-10）。
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    SizeParam:
+      name: size
+      in: query
+      required: false
+      description: 每页条数，默认 20，上限 100；越界返回 422 PAGE_SIZE_EXCEEDED。
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    RequestIdHeader:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: 调用方请求 ID；合法时原样回显，缺失或非法时服务端生成新 UUID（D-M1-26）。
+      schema:
+        type: string
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._:-]+$'
+    CsrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: 从 GET /api/v1/auth/csrf 取到的 token，须与绑定 cookie 同源匹配。
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 256
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        幂等键（D-M1-21）。缺省时回落到 body.idempotencyKey。同键同体返回原结果并带 replayed: true。
+      schema:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._:-]+$'
+    PathIdParam:
+      name: id
+      in: path
+      required: true
+      description: 资源的不透明字符串 ID（D-M1-05）；不得按数字解析。
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[A-Za-z0-9_-]+$'
+    ArchivedParam:
+      name: archived
+      in: query
+      required: false
+      description: 0 只返回未归档（默认）；1 只返回已归档集合（D-M1-19）。空字符串视为未传。
+      schema:
+        type: string
+        enum: ['0', '1']
+        default: '0'
+    DaysParam:
+      name: days
+      in: query
+      required: false
+      description: 统计窗口天数（原型范围开关 7/30/90）。
+      schema:
+        type: integer
+        enum: [7, 30, 90]
+        default: 7
+    CompanySortParam:
+      name: sort
+      in: query
+      required: false
+      description: |
+        排序，形如 field,asc|desc（D-M1-13）。字段走白名单（D-M1-14），
+        非白名单字段或非法方向返回 422 UNSUPPORTED_SORT；同值行以主键升序保证分页稳定。
+      schema:
+        type: string
+        default: 'companyName,asc'
+        enum:
+          - 'companyName,asc'
+          - 'companyName,desc'
+          - 'countryCode,asc'
+          - 'countryCode,desc'
+          - 'contacts,asc'
+          - 'contacts,desc'
+          - 'leadGrade,asc'
+          - 'leadGrade,desc'
+          - 'leadStatus,asc'
+          - 'leadStatus,desc'
+          - 'source,asc'
+          - 'source,desc'
+          - 'lastContactAt,asc'
+          - 'lastContactAt,desc'
+          - 'nextFollowupAt,asc'
+          - 'nextFollowupAt,desc'
+    ContactSortParam:
+      name: sort
+      in: query
+      required: false
+      description: 排序，形如 field,asc|desc；字段白名单见 D-M1-15，非法值返回 422 UNSUPPORTED_SORT。
+      schema:
+        type: string
+        default: 'fullName,asc'
+        enum:
+          - 'fullName,asc'
+          - 'fullName,desc'
+          - 'companyName,asc'
+          - 'companyName,desc'
+          - 'jobTitle,asc'
+          - 'jobTitle,desc'
+          - 'email,asc'
+          - 'email,desc'
+          - 'emailStatus,asc'
+          - 'emailStatus,desc'
+          - 'source,asc'
+          - 'source,desc'
+
+  headers:
+    RequestId:
+      description: 本次请求的 X-Request-Id，与入参回显或服务端生成值一致（D-M1-26）。
+      schema:
+        type: string
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._:-]+$'
+
+  responses:
+    BadRequest:
+      description: 请求语法或类型不合法（MALFORMED_REQUEST、INVALID_CREDENTIALS）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 400
+            message: Malformed request body.
+            data: null
+            timestamp: '2026-12-07T09:53:38Z'
+            details:
+              errorKey: MALFORMED_REQUEST
+    Unauthorized:
+      description: 未认证、令牌失效/过期、会话已撤销，或写操作 CSRF 校验失败。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            unauthenticated:
+              summary: 未认证
+              value:
+                code: 401
+                message: Authentication required.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: UNAUTHENTICATED
+            csrfInvalid:
+              summary: CSRF token 缺失或不匹配
+              value:
+                code: 401
+                message: CSRF token is missing or invalid.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: CSRF_TOKEN_INVALID
+    Forbidden:
+      description: 已认证但无权限（M1 单角色下不产生，预留）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 403
+            message: Permission denied.
+            data: null
+            timestamp: '2026-12-07T09:53:38Z'
+            details:
+              errorKey: FORBIDDEN
+    NotFound:
+      description: 资源不存在或不属于当前 Owner（不区分，D-M1-19）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 404
+            message: Resource not found.
+            data: null
+            timestamp: '2026-12-07T09:53:38Z'
+            details:
+              errorKey: NOT_FOUND
+    Conflict:
+      description: 状态冲突（STATE_CONFLICT）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 409
+            message: The resource is already in the requested state.
+            data: null
+            timestamp: '2026-12-07T09:53:38Z'
+            details:
+              errorKey: STATE_CONFLICT
+    UnprocessableEntity:
+      description: 校验或参数不受支持（VALIDATION_FAILED、PAGE_SIZE_EXCEEDED、UNSUPPORTED_SORT、UNSUPPORTED_FILTER）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            validationFailed:
+              $ref: '#/components/examples/ValidationFailedExample'
+            pageSizeExceeded:
+              summary: size 超过上限 100
+              value:
+                code: 422
+                message: Requested page size exceeds the limit of 100.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: PAGE_SIZE_EXCEEDED
+                  maxSize: 100
+            unsupportedSort:
+              summary: 排序字段不在白名单
+              value:
+                code: 422
+                message: Unsupported sort field.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: UNSUPPORTED_SORT
+                  fieldErrors:
+                    - field: sort
+                      errorKey: UNSUPPORTED_SORT
+                      message: allowed fields are companyName,countryCode,contacts,leadGrade,leadStatus,source,lastContactAt,nextFollowupAt
+            unsupportedFilter:
+              summary: 枚举型筛选值不在允许集合
+              value:
+                code: 422
+                message: Unsupported filter value.
+                data: null
+                timestamp: '2026-12-07T09:53:38Z'
+                details:
+                  errorKey: UNSUPPORTED_FILTER
+                  fieldErrors:
+                    - field: grade
+                      errorKey: UNSUPPORTED_FILTER
+                      message: allowed values are A,B,C,D,UNKNOWN
+    InternalError:
+      description: 未预期异常，不泄露堆栈。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: 500
+            message: An unexpected error occurred.
+            data: null
+            timestamp: '2026-12-07T09:53:38Z'
+            details:
+              errorKey: INTERNAL_ERROR
+
+  examples:
+    SuccessEnvelope:
+      summary: 成功（GET /api/v1/companies 分页，records 含 1 条）
+      description: |
+        与 CompanyListPageEnvelope 完全一致：code 恒 200，data 为分页对象，
+        每行 CompanyRow 的全部字段均出现，未知值为 null。
+      value:
+        code: 200
+        message: success
+        data:
+          records:
+            - id: '10042'
+              companyName: Nordlicht Leiterplatten GmbH
+              legalName: Nordlicht Leiterplatten GmbH
+              website: 'https://nordlicht-pcb.example'
+              domain: nordlicht-pcb.example
+              countryCode: DE
+              countryName: Germany
+              region: null
+              city: Dresden
+              address: null
+              industry: PCB Manufacturing
+              companyType: Manufacturer
+              employeeSize: '51-200'
+              annualRevenue: '12500000.00'
+              revenueCurrency: EUR
+              revenuePeriod: FY2025
+              revenueSource: Company registry
+              products: Rigid PCB, HDI
+              description: null
+              pcbRelated: true
+              leadScore: 82
+              leadGrade: A
+              leadStatus: QUALIFIED
+              source: GOOGLE
+              sourceLabel: Google
+              contacts: 0
+              lastContactAt: '2026-11-28T10:12:00Z'
+              nextFollowupAt: null
+              createdAt: '2026-11-20T08:00:00Z'
+              updatedAt: '2026-12-05T14:31:00Z'
+              completeness: 76
+              version: 3
+              archived: false
+              archivedAt: null
+              archivedBy: null
+              mergedInto: null
+              archiveReason: null
+              openFollowups: 0
+              email: null
+          total: 1
+          page: 1
+          size: 20
+          stats:
+            total: 1
+            A: 1
+            B: 0
+            C: 0
+            D: 0
+            unknown: 0
+            archived: 0
+        timestamp: '2026-12-07T09:53:38Z'
+
+    ValidationFailedExample:
+      summary: 校验失败（422 VALIDATION_FAILED，含 fieldErrors）
+      description: 与 ErrorResponse 完全一致：code 为数字 422（D-M1-24），details.errorKey 与 details.fieldErrors[].errorKey 均为冻结枚举值。
+      value:
+        code: 422
+        message: Request validation failed.
+        data: null
+        timestamp: '2026-12-07T09:53:38Z'
+        details:
+          errorKey: VALIDATION_FAILED
+          fieldErrors:
+            - field: website
+              errorKey: VALIDATION_FAILED
+              message: website must be a valid absolute URL
+            - field: annualRevenue
+              errorKey: VALIDATION_FAILED
+              message: annualRevenue must be a decimal string without thousands separators
+
+    StaleVersionConflict:
+      summary: 版本冲突（409 STALE_VERSION，含 details.currentVersion）
+      description: PUT /api/v1/companies/{id} 与 PUT /api/v1/contacts/{id} 的乐观锁失败形态（D-M1-18）。
+      value:
+        code: 409
+        message: The record was modified by someone else.
+        data: null
+        timestamp: '2026-12-07T09:53:38Z'
+        details:
+          errorKey: STALE_VERSION
+          currentVersion: 4
+  schemas:
+    # ---------- 封套与错误 ----------
+    ApiEnvelopeBase:
+      type: object
+      description: |
+        成功封套骨架（data 省略，由各端点 envelope 通过 allOf 补上，避免两个 data 定义冲突）。
+        code 恒为 200，即使 HTTP 状态是 201；Vue 拦截器取 body.data 作为返回值（D-M1-23）。
+      required: [code, message, timestamp]
+      properties:
+        code:
+          type: integer
+          description: 恒为 200（创建亦是 200，HTTP 层才用 201）。
+          enum: [200]
+          example: 200
+        message:
+          type: string
+          description: 成功时恒为 "success"。
+          example: success
+        timestamp:
+          type: string
+          format: date-time
+          description: 服务端生成时刻，ISO 8601 UTC。
+          example: '2026-12-07T09:53:38Z'
+
+    ApiEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          description: 带任意 data 的通用成功封套，仅用于文档总览；具体端点请用各自的 *Envelope。
+          required: [data]
+          properties:
+            data:
+              nullable: true
+              description: 业务数据，可为 null（如 logout）。
+
+    NullEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          description: data 恒为 null 的成功封套（如 POST /auth/logout）。data 字段仍必须出现。
+          required: [data]
+          properties:
+            data:
+              type: object
+              nullable: true
+              enum: [null]
+              example: null
+
+    PageMeta:
+      type: object
+      description: 分页元信息（D-M1-10）。
+      required: [total, page, size]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          description: 满足筛选条件的总记录数（与分页无关）。
+          example: 137
+        page:
+          type: integer
+          minimum: 1
+          example: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+          example: 20
+
+    FieldError:
+      type: object
+      description: 单个字段的错误明细（D-M1-24）。
+      required: [field, errorKey, message]
+      properties:
+        field:
+          type: string
+          description: 出错的请求字段路径（camelCase）。
+          example: website
+        errorKey:
+          $ref: '#/components/schemas/ErrorKey'
+        message:
+          type: string
+          description: 面向开发者的英文说明，可直接展示给用户前建议本地化。
+          example: website must be a valid absolute URL
+
+    ErrorDetails:
+      type: object
+      description: |
+        错误明细。errorKey 必填；fieldErrors 仅在字段级错误时出现；
+        additionalProperties 允许端点补充上下文（如 currentVersion、companyId、retryAfterSeconds），
+        客户端必须忽略不认识的键而不是报错。
+      required: [errorKey]
+      properties:
+        errorKey:
+          $ref: '#/components/schemas/ErrorKey'
+        fieldErrors:
+          type: array
+          description: 字段级错误列表；无字段级错误时省略，而不是空数组之外的其他形态。
+          items:
+            $ref: '#/components/schemas/FieldError'
+        currentVersion:
+          type: integer
+          minimum: 1
+          description: 仅 STALE_VERSION 出现，当前服务端版本号。
+        companyId:
+          type: string
+          description: 仅 DUPLICATE_DOMAIN 出现，占用该域名的公司 ID。
+        contactId:
+          type: string
+          description: 仅 DUPLICATE_CONTACT_EMAIL 出现，已存在该邮箱的联系人 ID。
+        maxSize:
+          type: integer
+          description: 仅 PAGE_SIZE_EXCEEDED 出现，当前服务端上限。
+        retryAfterSeconds:
+          type: integer
+          minimum: 1
+          description: 仅 RATE_LIMITED 出现，与 Retry-After 头一致。
+      additionalProperties: true
+
+    ErrorResponse:
+      type: object
+      description: |
+        失败封套。code 为真实 HTTP 状态码的数值（不是 200），message 为字符串；
+        缺任一都会让前端 isErrorEnvelope 判定失败并退化为按 HTTP 状态处理（D-M1-24）。
+      required: [code, message, data, timestamp, details]
+      properties:
+        code:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: 与 HTTP 状态码一致的数值。
+          example: 422
+        message:
+          type: string
+          description: 英文单句说明，不泄露堆栈与内部路径。
+          example: Request validation failed.
+        data:
+          nullable: true
+          description: 失败时恒为 null，字段仍出现。
+          example: null
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-12-07T09:53:38Z'
+        details:
+          $ref: '#/components/schemas/ErrorDetails'
+
+    ErrorKey:
+      type: string
+      description: |
+        M1 冻结的 21 个错误键，顺序与 ErrorKey.java 一致（§3 冻结表）。新增键必须走 M1-CONTRACT-FREEZE §9 变更流程。
+        SERVICE_UNAVAILABLE 由 CHG-01（J04）新增：部署层容量不足时可重试的失败，与 INTERNAL_ERROR 区分。
+      enum:
+        - MALFORMED_REQUEST
+        - INVALID_CREDENTIALS
+        - UNAUTHENTICATED
+        - CSRF_TOKEN_INVALID
+        - FORBIDDEN
+        - NOT_FOUND
+        - STALE_VERSION
+        - COMPANY_ARCHIVED
+        - CONTACT_ARCHIVED
+        - DUPLICATE_DOMAIN
+        - DUPLICATE_CONTACT_EMAIL
+        - STATE_CONFLICT
+        - IDEMPOTENCY_CONFLICT
+        - IDEMPOTENCY_IN_PROGRESS
+        - VALIDATION_FAILED
+        - PAGE_SIZE_EXCEEDED
+        - UNSUPPORTED_SORT
+        - UNSUPPORTED_FILTER
+        - RATE_LIMITED
+        - SERVICE_UNAVAILABLE
+        - INTERNAL_ERROR
+      example: VALIDATION_FAILED
+
+    # ---------- 枚举（§5 冻结） ----------
+    LeadGrade:
+      type: string
+      description: 线索评级；UNKNOWN 表示无评级（可空字段用 null 表达未评级，筛选值用 UNKNOWN）。
+      enum: [A, B, C, D, UNKNOWN]
+    LeadStatus:
+      type: string
+      description: 线索状态，13 值（TBD-18 已否决旧 7 值规范）。
+      enum: [NEW, VERIFIED, QUALIFIED, CONTACTED, REPLIED, INTERESTED, QUOTATION, SAMPLE, NEGOTIATION, WON, LOST, NURTURE, DO_NOT_CONTACT]
+    SourceType:
+      type: string
+      description: 公司来源类型。
+      enum: [GOOGLE, CUSTOMS, LINKEDIN, WEBSITE, B2B, EXHIBITION, CSV_IMPORT, MANUAL]
+    ContactSource:
+      type: string
+      description: 联系人来源类型。
+      enum: [WEBSITE, CSV_IMPORT, MANUAL, EXHIBITION]
+    Contactability:
+      type: string
+      description: 可联系性派生状态；ARCHIVED 表示已归档，不参与可联系统计。
+      enum: [OK, UNVERIFIED, BLOCKED, NO_EMAIL, ARCHIVED]
+    EmailVerificationStatus:
+      type: string
+      description: 邮箱验证状态。
+      enum: [VALID, UNVERIFIED, INVALID, BOUNCED, UNSUBSCRIBED]
+    Currency:
+      type: string
+      description: 币种；不同币种金额永不相加。
+      enum: [USD, EUR, GBP, CNY, JPY]
+    TimelineCategory:
+      type: string
+      description: 时间线事件分类。
+      enum: [DISCOVERY, CRM, TRADE, EMAIL, FOLLOWUP, AI, SALES]
+    Role:
+      type: string
+      description: 用户角色；M1 只有 OWNER（D-M1-01）。
+      enum: [OWNER]
+    NotificationKind:
+      type: string
+      description: 通知类型。
+      enum: [PENDING_REPLIES, SOURCES_UNUSABLE, OVERDUE_FOLLOWUPS]
+
+    # ---------- 认证 ----------
+    AuthUser:
+      type: object
+      description: 当前登录用户（GET /auth/me 的 data）。
+      required: [email, displayName, role]
+      properties:
+        email:
+          type: string
+          format: email
+          example: owner@example.invalid
+        displayName:
+          type: string
+          nullable: true
+          description: 展示名；未设置时为 null，前端回退展示邮箱。
+          example: Owner
+        role:
+          $ref: '#/components/schemas/Role'
+
+    LoginPayload:
+      type: object
+      description: 登录请求体。
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+          writeOnly: true
+
+    LoginResult:
+      type: object
+      description: 登录成功数据；refresh token 只经 HttpOnly Cookie 下发，不出现在 body（D-M1-27）。
+      required: [user, accessToken, expiresIn]
+      properties:
+        user:
+          $ref: '#/components/schemas/AuthUser'
+        accessToken:
+          type: string
+          description: 只存内存，不落 sessionStorage/localStorage。
+        expiresIn:
+          type: integer
+          minimum: 1
+          description: access token 有效秒数。
+          example: 600
+
+    CsrfResult:
+      type: object
+      description: GET /auth/csrf 的 data；同时下发与之绑定的 cookie。
+      required: [csrfToken]
+      properties:
+        csrfToken:
+          type: string
+          minLength: 16
+
+    RefreshResult:
+      type: object
+      description: POST /auth/refresh 的 data；不含 user（前端另调 /auth/me）。
+      required: [accessToken, expiresIn]
+      properties:
+        accessToken:
+          type: string
+        expiresIn:
+          type: integer
+          minimum: 1
+          example: 600
+    # ---------- 公司 ----------
+    CompanyRow:
+      type: object
+      description: |
+        公司列表行。字段形状对齐 front-vue/src/types/crm.ts:39，差异仅为契约化：
+        id/companyId/mergedInto 为字符串（D-M1-05），annualRevenue 为十进制字符串（D-M1-08），
+        时刻为 ISO 8601 UTC（D-M1-06）。所有字段恒出现，未知为 null。
+      required:
+        - id
+        - companyName
+        - legalName
+        - website
+        - domain
+        - countryCode
+        - countryName
+        - region
+        - city
+        - address
+        - industry
+        - companyType
+        - employeeSize
+        - annualRevenue
+        - revenueCurrency
+        - revenuePeriod
+        - revenueSource
+        - products
+        - description
+        - pcbRelated
+        - leadScore
+        - leadGrade
+        - leadStatus
+        - source
+        - sourceLabel
+        - contacts
+        - lastContactAt
+        - nextFollowupAt
+        - createdAt
+        - updatedAt
+        - completeness
+        - version
+        - archived
+        - archivedAt
+        - archivedBy
+        - mergedInto
+        - archiveReason
+        - openFollowups
+        - email
+      properties:
+        id:
+          type: string
+          description: 不透明字符串 ID。
+          example: '10042'
+        companyName:
+          type: string
+          example: Nordlicht Leiterplatten GmbH
+        legalName:
+          type: string
+          nullable: true
+        website:
+          type: string
+          nullable: true
+          description: 无在录网站时为 null（旧版用 '' 表示，已废弃，D-M1-09）。
+        domain:
+          type: string
+          nullable: true
+          description: 由 website 规范化得到，唯一键（D-M1-22）。
+          example: nordlicht-pcb.example
+        countryCode:
+          type: string
+          nullable: true
+          description: ISO 3166-1 alpha-2。
+          example: DE
+        countryName:
+          type: string
+          nullable: true
+        region:
+          type: string
+          nullable: true
+        city:
+          type: string
+          nullable: true
+        address:
+          type: string
+          nullable: true
+        industry:
+          type: string
+          nullable: true
+        companyType:
+          type: string
+          nullable: true
+        employeeSize:
+          type: string
+          nullable: true
+          description: 区间字符串，如 '51-200'。
+        annualRevenue:
+          type: string
+          nullable: true
+          description: 十进制字符串（D-M1-08），不带千分位与货币符号。
+          example: '12500000.00'
+        revenueCurrency:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Currency'
+        revenuePeriod:
+          type: string
+          nullable: true
+          example: FY2025
+        revenueSource:
+          type: string
+          nullable: true
+        products:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        pcbRelated:
+          type: boolean
+          nullable: true
+          description: null 表示尚未判断，不得默认为 false。
+        leadScore:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 100
+        leadGrade:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/LeadGrade'
+        leadStatus:
+          $ref: '#/components/schemas/LeadStatus'
+        source:
+          $ref: '#/components/schemas/SourceType'
+        sourceLabel:
+          type: string
+          description: source 的展示名（英文回退，前端可本地化）。
+          example: Google
+        contacts:
+          type: integer
+          minimum: 0
+          description: 由联系人表按公司聚合（排除归档联系人），非冗余列。
+          example: 0
+        lastContactAt:
+          type: string
+          format: date-time
+          nullable: true
+        nextFollowupAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completeness:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 字段完整度百分比。
+        version:
+          type: integer
+          minimum: 1
+          description: 乐观锁版本（D-M1-18），更新请求必须带回。
+        archived:
+          type: boolean
+        archivedAt:
+          type: string
+          format: date-time
+          nullable: true
+        archivedBy:
+          type: string
+          nullable: true
+        mergedInto:
+          type: string
+          nullable: true
+          description: 仅归档记录可能有值，表示合并目标公司 ID（TBD-08）。
+        archiveReason:
+          type: string
+          nullable: true
+        openFollowups:
+          type: integer
+          minimum: 0
+        email:
+          type: string
+          nullable: true
+          description: 公司主邮箱；没有就是 null，不得猜造。
+
+    CompanyStage:
+      type: object
+      description: 公司详情阶段条，由 leadStatus 经冻结映射得到（TBD-18 / D-M1-28）。
+      required: [stages, reached, offPath, mapping]
+      properties:
+        stages:
+          type: array
+          description: 主路径阶段标签序列。
+          items:
+            type: string
+          example: [New, Verified, Qualified, Contacted, Interested, Quotation, Negotiation, Won]
+        reached:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: 已到达阶段的下标；null 表示不在主路径上。
+        offPath:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/LeadStatus'
+        mapping:
+          type: string
+          description: 映射说明（如 'leadStatus -> stage, TBD-18 frozen'）。
+
+    CompanyDetail:
+      allOf:
+        - $ref: '#/components/schemas/CompanyRow'
+        - type: object
+          description: 公司详情 = 列表行 + stage。
+          required: [stage]
+          properties:
+            stage:
+              $ref: '#/components/schemas/CompanyStage'
+
+    CompanyRowChange:
+      type: object
+      description: 一次字段变更的前后值。
+      required: [field, before, after]
+      properties:
+        field:
+          type: string
+          example: city
+        before:
+          nullable: true
+        after:
+          nullable: true
+
+    CompanyCreatePayload:
+      type: object
+      description: 新建公司请求体；必填字段见下。事实必须有出处（sourceNote，DATA-SOURCE §10）。
+      required: [companyName, website, countryCode, sourceNote]
+      properties:
+        companyName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        website:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: 绝对 URL；服务端据此规范化 domain 并校验唯一。
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        sourceNote:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 该条事实的来源说明，必填。
+        legalName:
+          type: string
+          nullable: true
+        region:
+          type: string
+          nullable: true
+        city:
+          type: string
+          nullable: true
+        address:
+          type: string
+          nullable: true
+        industry:
+          type: string
+          nullable: true
+        companyType:
+          type: string
+          nullable: true
+        employeeSize:
+          type: string
+          nullable: true
+        annualRevenue:
+          type: string
+          nullable: true
+          description: 十进制字符串；不做本地化格式解析。
+        revenueCurrency:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Currency'
+        revenuePeriod:
+          type: string
+          nullable: true
+        products:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        pcbRelated:
+          type: boolean
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        source:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SourceType'
+        sourceUrl:
+          type: string
+          nullable: true
+
+    CompanyUpdatePayload:
+      type: object
+      description: 更新公司请求体（部分字段 + 可选状态变更 + 乐观锁）。
+      required: [version]
+      properties:
+        fields:
+          type: object
+          nullable: true
+          description: 允许更新的字段子集（camelCase）；只提交要改的键，未提交者不改。
+          additionalProperties: true
+        leadStatus:
+          $ref: '#/components/schemas/LeadStatus'
+        reason:
+          type: string
+          nullable: true
+          maxLength: 500
+        version:
+          type: integer
+          minimum: 1
+          description: 客户端持有的版本号；与当前不一致返回 409 STALE_VERSION。
+
+    CompanyUpdateResult:
+      allOf:
+        - $ref: '#/components/schemas/CompanyDetail'
+        - type: object
+          description: 更新结果 = 完整详情 + 变更清单 + 因状态/归档被停止的跟进行数。
+          required: [changes, stopped, stopState]
+          properties:
+            changes:
+              type: array
+              items:
+                $ref: '#/components/schemas/CompanyRowChange'
+            stopped:
+              type: integer
+              minimum: 0
+              description: 因本次操作被停止的未完成跟进行数；M1 固定 0。
+            stopState:
+              type: string
+              nullable: true
+              enum: [CANCELLED, PAUSED, null]
+              description: 停止后的任务状态；null 表示未触发停止。
+
+    CompanyArchivePayload:
+      type: object
+      description: 归档请求体（可选）。
+      properties:
+        reason:
+          type: string
+          nullable: true
+          maxLength: 500
+
+    CompanyArchiveResult:
+      type: object
+      description: 归档结果。
+      required: [id, stoppedTasks]
+      properties:
+        id:
+          type: string
+          example: '10042'
+        stoppedTasks:
+          type: integer
+          minimum: 0
+          description: 被停止的未完成跟进任务数；M1 固定 0（D-M1-20）。
+
+    CompanyStats:
+      type: object
+      description: |
+        公司列表统计口径（§4.2 冻结）：total 与 A–D/unknown 基于当前筛选条件下未归档公司全集，与分页无关；
+        archived 为归档公司总数，不受筛选影响。
+      required: [total, A, B, C, D, unknown, archived]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        A:
+          type: integer
+          minimum: 0
+        B:
+          type: integer
+          minimum: 0
+        C:
+          type: integer
+          minimum: 0
+        D:
+          type: integer
+          minimum: 0
+        unknown:
+          type: integer
+          minimum: 0
+          description: 无评级公司数（lead_grade IS NULL）。
+        archived:
+          type: integer
+          minimum: 0
+
+    CompanyListPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          description: 公司分页数据 = 分页元信息 + records + stats。
+          required: [records, stats]
+          properties:
+            records:
+              type: array
+              items:
+                $ref: '#/components/schemas/CompanyRow'
+            stats:
+              $ref: '#/components/schemas/CompanyStats'
+
+    CompanySourceRow:
+      type: object
+      description: 一条来源记录（对齐 front-vue/src/types/crm.ts:385）。
+      required: [rawId, sourceType, sourceLabel, provider, sourceUrl, providerRecordId, collectedAt, licenseBasis, link, taskId, importId, status, mergedCompanyId]
+      properties:
+        rawId:
+          type: string
+          nullable: true
+        sourceType:
+          $ref: '#/components/schemas/SourceType'
+        sourceLabel:
+          type: string
+        provider:
+          type: string
+          nullable: true
+        sourceUrl:
+          type: string
+          nullable: true
+        providerRecordId:
+          type: string
+          nullable: true
+        collectedAt:
+          type: string
+          format: date-time
+        licenseBasis:
+          type: string
+          nullable: true
+          description: 该来源的使用许可依据；缺失为 null，不得编造。
+        link:
+          type: string
+          description: 可点击的溯源链接。
+        taskId:
+          type: string
+          nullable: true
+        importId:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+        mergedCompanyId:
+          type: string
+          nullable: true
+
+    CompanySources:
+      type: object
+      description: 公司详情「数据来源」页签数据。
+      required: [records, seedOnly, primary]
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompanySourceRow'
+        seedOnly:
+          type: boolean
+          description: true 表示仅有种子数据，前端必须提示来源不足。
+        primary:
+          type: object
+          description: 主来源（用于展示归属）。
+          required: [source, label]
+          properties:
+            source:
+              $ref: '#/components/schemas/SourceType'
+            label:
+              type: string
+
+    CompanyTimelineRef:
+      type: object
+      description: 事件引用的目标资源，用于前端跳转。
+      required: [kind, id]
+      properties:
+        kind:
+          type: string
+          description: 资源类型（company/contact/tradeRecord/email/...）。
+        id:
+          type: string
+          description: 目标资源 ID（统一字符串，D-M1-05）。
+        route:
+          type: string
+          nullable: true
+          description: 建议的前端路由。
+
+    CompanyTimelineEvent:
+      type: object
+      description: 一条时间线事件。
+      required: [at, category, type, title, detail, ref, tone]
+      properties:
+        at:
+          type: string
+          format: date-time
+        category:
+          $ref: '#/components/schemas/TimelineCategory'
+        type:
+          type: string
+          description: 事件类型标识。
+        title:
+          type: string
+        detail:
+          type: string
+          nullable: true
+        ref:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/CompanyTimelineRef'
+        tone:
+          type: string
+          nullable: true
+          enum: [success, warning, danger, info, null]
+          description: 展示色调建议；null 表示默认样式。
+
+    CompanyTimelineCategory:
+      type: object
+      description: 时间线分类汇总项。
+      required: [key, label, count]
+      properties:
+        key:
+          $ref: '#/components/schemas/TimelineCategory'
+        label:
+          type: string
+        count:
+          type: integer
+          minimum: 0
+
+    CompanyTimeline:
+      type: object
+      description: 公司详情「活动时间线」页签数据。
+      required: [records, categories, stage]
+      properties:
+        records:
+          type: array
+          description: 按时间降序的事件；无事件时为 []。
+          items:
+            $ref: '#/components/schemas/CompanyTimelineEvent'
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompanyTimelineCategory'
+        stage:
+          $ref: '#/components/schemas/CompanyStage'
+    # ---------- 联系人 ----------
+    ContactRow:
+      type: object
+      description: |
+        联系人列表行（对齐 front-vue/src/types/crm.ts:115）。id/companyId 均为字符串（D-M1-05）；
+        所有字段恒出现，未知为 null。
+      required:
+        - id
+        - companyId
+        - companyName
+        - companyArchived
+        - firstName
+        - lastName
+        - fullName
+        - jobTitle
+        - department
+        - email
+        - emailStatus
+        - phone
+        - linkedinUrl
+        - country
+        - source
+        - sourceLabel
+        - createdAt
+        - updatedAt
+        - archived
+        - version
+        - contactability
+        - crossCompanyEmail
+      properties:
+        id:
+          type: string
+          example: '501'
+        companyId:
+          type: string
+          example: '10042'
+        companyName:
+          type: string
+          description: 所属公司名（归档公司也返回，便于展示）。
+          example: Nordlicht Leiterplatten GmbH
+        companyArchived:
+          type: boolean
+        firstName:
+          type: string
+          nullable: true
+        lastName:
+          type: string
+          nullable: true
+        fullName:
+          type: string
+          description: 展示名；由姓名拼出或直接录入，永不返回 null（可能为空串以外的占位）。
+          example: Anna Weber
+        jobTitle:
+          type: string
+          nullable: true
+        department:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+          format: email
+          description: 无邮箱为 null（不是 ''）；null 时 status=NONE、contactability=NO_EMAIL。
+        emailStatus:
+          allOf:
+            - $ref: '#/components/schemas/EmailVerificationStatus'
+          nullable: true
+          description: 邮箱校验状态；无邮箱时为 null（D-M1-09），不得写作 UNVERIFIED 以外的占位值。
+        phone:
+          type: string
+          nullable: true
+        linkedinUrl:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
+          description: ISO 3166-1 alpha-2。
+        source:
+          $ref: '#/components/schemas/ContactSource'
+        sourceLabel:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        archived:
+          type: boolean
+        version:
+          type: integer
+          minimum: 1
+        contactability:
+          $ref: '#/components/schemas/Contactability'
+        crossCompanyEmail:
+          type: array
+          description: 该邮箱同时出现在其他公司时，其他公司的 ID 列表（元素为不透明字符串，D-M1-05）；无重复或对方已归档为 []，仅作提示不阻断（D-M1-22）。
+          items:
+            type: string
+
+    ContactPayload:
+      type: object
+      description: 新建联系人请求体；fullName 由 firstName/lastName 推导，二者皆空则 422。
+      required: [companyId, source]
+      properties:
+        companyId:
+          type: string
+          description: 目标公司 ID（字符串）。
+        firstName:
+          type: string
+          nullable: true
+        lastName:
+          type: string
+          nullable: true
+        fullName:
+          type: string
+          nullable: true
+        jobTitle:
+          type: string
+          nullable: true
+          description: 筛选值 OTHER 表示其他；空串视为未传（D-M1-17）。
+        department:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+          format: email
+        phone:
+          type: string
+          nullable: true
+        linkedinUrl:
+          type: string
+          nullable: true
+        country:
+          type: string
+          nullable: true
+        source:
+          $ref: '#/components/schemas/ContactSource'
+        sourceUrl:
+          type: string
+          nullable: true
+        emailStatus:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/EmailVerificationStatus'
+        version:
+          type: integer
+          nullable: true
+          description: 仅更新时使用。
+
+    ContactUpdatePayload:
+      type: object
+      description: 更新联系人请求体（部分字段 + 乐观锁）。
+      required: [version]
+      properties:
+        fields:
+          type: object
+          nullable: true
+          description: 允许更新的字段子集；未提交的键不改。
+          additionalProperties: true
+        version:
+          type: integer
+          minimum: 1
+          description: 不匹配返回 409 STALE_VERSION。
+
+    ContactFieldChange:
+      type: object
+      description: 单字段变更前后值。
+      required: [field, before, after]
+      properties:
+        field:
+          type: string
+          example: jobTitle
+        before:
+          nullable: true
+        after:
+          nullable: true
+
+    ContactWriteResult:
+      allOf:
+        - $ref: '#/components/schemas/ContactRow'
+        - type: object
+          description: 联系人写入结果 = 完整行 + 变更清单 + 非阻断性提醒。
+          required: [changes, warnings]
+          properties:
+            changes:
+              type: array
+              items:
+                $ref: '#/components/schemas/ContactFieldChange'
+            warnings:
+              type: array
+              description: 非阻断提醒（如跨公司同邮箱）；无提醒为 []。
+              items:
+                type: string
+
+    ContactStats:
+      type: object
+      description: 联系人统计口径（与筛选条件绑定，与分页无关）。
+      required: [total, contactable, unverified, blocked, noEmail, archived]
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        contactable:
+          type: integer
+          minimum: 0
+        unverified:
+          type: integer
+          minimum: 0
+        blocked:
+          type: integer
+          minimum: 0
+        noEmail:
+          type: integer
+          minimum: 0
+          description: 无邮箱联系人（email IS NULL）。
+        archived:
+          type: integer
+          minimum: 0
+
+    ContactListPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          description: 全局联系人分页数据。
+          required: [records, stats]
+          properties:
+            records:
+              type: array
+              items:
+                $ref: '#/components/schemas/ContactRow'
+            stats:
+              $ref: '#/components/schemas/ContactStats'
+
+    ContactPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          description: 单公司联系人分页数据；不含 stats（统计走全局列表端点）。
+          required: [records]
+          properties:
+            records:
+              type: array
+              items:
+                $ref: '#/components/schemas/ContactRow'
+
+    ContactArchiveResult:
+      type: object
+      description: 联系人归档结果。
+      required: [id, stoppedTasks]
+      properties:
+        id:
+          type: string
+          example: '501'
+        stoppedTasks:
+          type: integer
+          minimum: 0
+          description: 被停止的未完成跟进任务数；M1 固定 0。
+
+    ContactImportIssue:
+      type: object
+      description: 导入预检中的一行问题。
+      required: [row, message]
+      properties:
+        row:
+          type: integer
+          minimum: 1
+          description: 数据行号（1 基，不含表头）。
+        message:
+          type: string
+          example: 'missing required field: email'
+
+    ContactImportSample:
+      type: object
+      description: 导入预检抽样行，用于前端预览。
+      required: [row, fullName, company, email, jobTitle]
+      properties:
+        row:
+          type: integer
+          minimum: 1
+        fullName:
+          type: string
+          nullable: true
+        company:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        jobTitle:
+          type: string
+          nullable: true
+
+    ContactImportPreview:
+      type: object
+      description: 导入预检结果（不落库）。
+      required: [rows, create, invalid, warnings, sample]
+      properties:
+        rows:
+          type: integer
+          minimum: 0
+          description: 解析出的数据行数。
+        create:
+          type: integer
+          minimum: 0
+          description: 预计新增条数。
+        invalid:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContactImportIssue'
+        warnings:
+          type: array
+          items:
+            type: string
+        sample:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContactImportSample'
+
+    ContactImportPayload:
+      type: object
+      description: |
+        批量导入请求体。服务端按文件内容解析 CSV，前端只需上传解析后的行；
+        必须带 Idempotency-Key 头（D-M1-21）。
+      required: [fileName, rows, source, license]
+      properties:
+        fileName:
+          type: string
+          maxLength: 255
+          example: contacts-2026-12.csv
+        headers:
+          type: array
+          nullable: true
+          items:
+            type: string
+        rows:
+          type: array
+          description: 每行是「表头名 → 单元格文本」的映射；单元格一律字符串，空单元格为 null。
+          items:
+            type: object
+            additionalProperties:
+              type: string
+              nullable: true
+        delimiter:
+          type: string
+          nullable: true
+          enum: [',', ';', '\t', '|', null]
+          description: 分隔符；null 表示由服务端探测。
+        source:
+          $ref: '#/components/schemas/ContactSource'
+        license:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: 该批数据的许可依据，必填。
+
+    ContactImportResult:
+      type: object
+      description: 批量导入结果（异步任务句柄）。
+      required: [id, created, failed]
+      properties:
+        id:
+          type: string
+          description: 导入任务 ID。
+        created:
+          type: integer
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        status:
+          type: string
+          nullable: true
+          enum: [QUEUED, RUNNING, DONE, FAILED, null]
+        replayed:
+          type: boolean
+          nullable: true
+          description: true 表示命中幂等键、返回此前结果而非新建任务。
+
+    # ---------- Dashboard / 活动 ----------
+    DashboardOverview:
+      type: object
+      description: |
+        Dashboard 总览（对齐 front-vue/src/types/index.ts:1578）。所有计数均为整数；
+        emailsDelivered 可为 null（历史数据缺失），且 null 时 deliveryEventsReliable 必为 false。
+      required:
+        - days
+        - from
+        - totalCompanies
+        - totalCompaniesDelta
+        - totalContacts
+        - totalContactsDelta
+        - newLeads
+        - newLeadsDelta
+        - qualifiedLeads
+        - activeOpportunities
+        - emailsSent
+        - emailsSentDelta
+        - emailsAccepted
+        - emailsFailed
+        - emailsDelivered
+        - deliveryEventsReliable
+        - emailsReplied
+        - emailsRepliedDelta
+        - pendingReplies
+        - definitions
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          example: 30
+        from:
+          type: string
+          format: date-time
+          description: 统计窗口起点。
+        totalCompanies:
+          type: integer
+          minimum: 0
+        totalCompaniesDelta:
+          type: integer
+          nullable: true
+          description: 与上一同长窗口的差值；无对比期为 null。
+        totalContacts:
+          type: integer
+          minimum: 0
+        totalContactsDelta:
+          type: integer
+          nullable: true
+        newLeads:
+          type: integer
+          minimum: 0
+        newLeadsDelta:
+          type: integer
+          nullable: true
+        qualifiedLeads:
+          type: integer
+          minimum: 0
+        activeOpportunities:
+          type: integer
+          minimum: 0
+        emailsSent:
+          type: integer
+          minimum: 0
+        emailsSentDelta:
+          type: integer
+          nullable: true
+        emailsAccepted:
+          type: integer
+          minimum: 0
+        emailsFailed:
+          type: integer
+          minimum: 0
+        emailsDelivered:
+          type: integer
+          nullable: true
+          description: 投递成功数；数据源不可用时为 null，绝不写 0 冒充。
+        deliveryEventsReliable:
+          type: boolean
+          description: 投递事件是否可信；false 时前端需标注数据不可靠。
+        emailsReplied:
+          type: integer
+          minimum: 0
+        emailsRepliedDelta:
+          type: integer
+          nullable: true
+        pendingReplies:
+          type: integer
+          minimum: 0
+        definitions:
+          type: object
+          description: 指标口径说明（指标键 → 中文口径），前端直接展示。
+          additionalProperties:
+            type: string
+          example:
+            newLeads: 窗口内首次入库的公司数
+            qualifiedLeads: 当前评级为 A 或 B 的公司数
+
+    TrendPoint:
+      type: object
+      description: 趋势图单点。
+      required: [date, count]
+      properties:
+        date:
+          type: string
+          format: date
+          example: '2026-12-01'
+        count:
+          type: integer
+          minimum: 0
+          example: 12
+
+    LeadsTrend:
+      type: object
+      description: 线索趋势。
+      required: [days, points, total]
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          example: 30
+        points:
+          type: array
+          description: 按日期升序；无数据的日期补 0，不跳过（保证坐标连续）。
+          items:
+            $ref: '#/components/schemas/TrendPoint'
+        total:
+          type: integer
+          minimum: 0
+
+    CountryStat:
+      type: object
+      description: 国家分布单项。
+      required: [countryCode, countryName, count]
+      properties:
+        countryCode:
+          type: string
+          nullable: true
+          description: 未知国家为 null（不是 'UNKNOWN' 字符串）。
+        countryName:
+          type: string
+          nullable: true
+        count:
+          type: integer
+          minimum: 0
+
+    CountryStats:
+      type: object
+      description: 国家分布。
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CountryStat'
+        total:
+          type: integer
+          minimum: 0
+
+    GradeStat:
+      type: object
+      description: 评级分布单项。
+      required: [grade, count]
+      properties:
+        grade:
+          $ref: '#/components/schemas/LeadGrade'
+        count:
+          type: integer
+          minimum: 0
+
+    GradeStats:
+      type: object
+      description: 评级分布；items 恒覆盖 A/B/C/D/UNKNOWN 五档（缺档补 0）。
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GradeStat'
+        total:
+          type: integer
+          minimum: 0
+
+    SourceStat:
+      type: object
+      description: 来源分布单项。
+      required: [source, label, count]
+      properties:
+        source:
+          $ref: '#/components/schemas/SourceType'
+        label:
+          type: string
+        count:
+          type: integer
+          minimum: 0
+
+    SourceStats:
+      type: object
+      description: 来源分布；attribution 说明口径。
+      required: [items, total, attribution]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceStat'
+        total:
+          type: integer
+          minimum: 0
+        attribution:
+          type: string
+          description: 来源归因口径说明（首触/末触）。
+          example: primary source per company
+
+    FunnelStage:
+      type: object
+      description: 转化漏斗一级。
+      required: [label, count]
+      properties:
+        label:
+          type: string
+          example: Won
+        count:
+          type: integer
+          minimum: 0
+
+    ConversionStats:
+      type: object
+      description: 转化漏斗；excluded 列出未纳入漏斗的状态，mapping 为状态映射说明，cohort 为统计人群。
+      required: [stages, excluded, mapping, cohort]
+      properties:
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/FunnelStage'
+        excluded:
+          type: array
+          items:
+            $ref: '#/components/schemas/LeadStatus'
+        mapping:
+          type: object
+          description: leadStatus → 漏斗阶段的映射（D-M1-28 冻结）。
+          additionalProperties:
+            type: string
+        cohort:
+          type: string
+          description: 统计人群说明。
+          example: all non-archived companies
+
+    DashboardFollowupTask:
+      type: object
+      description: Dashboard 待跟进任务行（时刻统一 ISO 8601 UTC，D-M1-06）。
+      required: [id, companyId, companyName, contact, type, dueAt, grade, countryCode]
+      properties:
+        id:
+          type: string
+          example: '9001'
+        companyId:
+          type: string
+          example: '10042'
+        companyName:
+          type: string
+        contact:
+          type: string
+          nullable: true
+          description: 联系人展示名；无联系人为 null。
+        type:
+          type: string
+          example: EMAIL
+        dueAt:
+          type: string
+          format: date-time
+        grade:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/LeadGrade'
+        countryCode:
+          type: string
+          nullable: true
+
+    FollowupCounts:
+      type: object
+      description: 待跟进计数。
+      required: [today, overdue, next7]
+      properties:
+        today:
+          type: integer
+          minimum: 0
+        overdue:
+          type: integer
+          minimum: 0
+        next7:
+          type: integer
+          minimum: 0
+
+    FollowupStatsResponse:
+      type: object
+      description: 待跟进统计（M1 空壳实现：数组恒为 []，counts 恒为 0）。
+      required: [today, overdue, next7, counts]
+      properties:
+        today:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardFollowupTask'
+        overdue:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardFollowupTask'
+        next7:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardFollowupTask'
+        counts:
+          $ref: '#/components/schemas/FollowupCounts'
+
+    PendingReplies:
+      type: object
+      description: '待回复数（M1 恒为 {"count": 0}）。'
+      required: [count]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          example: 0
+
+    DashboardActivity:
+      type: object
+      description: 活动流单条。
+      required: [type, text, at, route]
+      properties:
+        type:
+          type: string
+          example: company_created
+        text:
+          type: string
+          example: 新增公司 Nordlicht Leiterplatten GmbH
+        at:
+          type: string
+          format: date-time
+        route:
+          type: string
+          nullable: true
+          description: 前端跳转路由；无跳转为 null。
+
+    NotificationItem:
+      type: object
+      description: 通知项；M1 中 kind=PENDING_REPLIES 的 count 恒为 0。
+      required: [id, kind, count, title, sub, route, tone]
+      properties:
+        id:
+          type: string
+          example: pending-replies
+        kind:
+          $ref: '#/components/schemas/NotificationKind'
+        count:
+          type: integer
+          minimum: 0
+        title:
+          type: string
+        sub:
+          type: string
+          nullable: true
+        route:
+          type: string
+          nullable: true
+        tone:
+          type: string
+          nullable: true
+          enum: [success, warning, danger, info, null]
+
+    # ---------- 各端点成功封套（allOf，data 只定义一次） ----------
+    AuthUserEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/AuthUser'
+
+    LoginResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LoginResult'
+
+    CsrfResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CsrfResult'
+
+    RefreshResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/RefreshResult'
+
+    CompanyListPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CompanyListPage'
+
+    CompanyDetailEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CompanyDetail'
+
+    CompanyUpdateResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CompanyUpdateResult'
+
+    CompanyArchiveResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CompanyArchiveResult'
+
+    CompanySourcesEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CompanySources'
+
+    CompanyTimelineEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CompanyTimeline'
+
+    ContactPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactPage'
+
+    ContactListPageEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactListPage'
+
+    ContactDetailEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactRow'
+
+    ContactRowEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactRow'
+
+    ContactWriteResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactWriteResult'
+
+    ContactArchiveResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactArchiveResult'
+
+    ContactImportPreviewEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactImportPreview'
+
+    ContactImportResultEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ContactImportResult'
+
+    DashboardOverviewEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/DashboardOverview'
+
+    LeadsTrendEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/LeadsTrend'
+
+    CountryStatsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CountryStats'
+
+    GradeStatsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/GradeStats'
+
+    SourceStatsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/SourceStats'
+
+    ConversionStatsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ConversionStats'
+
+    FollowupStatsEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/FollowupStatsResponse'
+
+    PendingRepliesEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PendingReplies'
+
+    ActivityListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          description: data 直接是活动数组（不是分页对象）。
+          required: [data]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardActivity'
+
+    NotificationListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/ApiEnvelopeBase'
+        - type: object
+          description: data 直接是通知数组。
+          required: [data]
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/NotificationItem'
+
+# =============================================================================
+# 客户端消费规则（M1 冻结，D-M1-09 / D-M1-24 / D-M1-26）
+# =============================================================================
+#
+# 1. 未知枚举值（前向兼容）
+#    - 服务端新增枚举值时，旧客户端必须**保留原始字符串并继续渲染**，不得丢弃整行、
+#      不得抛错、不得回退成 null。
+#    - 展示层规则：优先用本地字典把已知值映射成中文标签；映射表未命中时，直接显示
+#      原始字符串（例如 LeadStatus = SOURCING 就显示 "SOURCING"），可选加一处
+#      「未识别状态」的灰色角标。
+#    - 参与筛选/排序/统计时，未知值一律按「其他」处理，**不要**映射成已有枚举值，
+#      以免改变业务含义。
+#    - 服务端契约约定：未知枚举可以出现在响应里，但客户端回传时必须原样回传；
+#      客户端把未知值改写成其他枚举再提交，属于破坏数据的行为。
+#
+# 2. 缺失字段 / null / 空集合（三者语义不同，必须区分）
+#    - null：字段存在但无值。例如 CompanyRow.website = null 表示「这家公司没有在录网站」。
+#    - 缺字段：本契约里所有对象字段都是「恒出现」的，缺字段视为等价于 null；
+#      客户端读取时用 `row.x ?? null` 归一，绝不要用 `row.x || 0` 之类把 null 变成 0。
+#    - 空集合 []：表示「明确查过，结果为空」。例如 CompanyTimeline.records = []
+#      表示该时间段内确实没有事件；而 records = null 是**不允许**的形态，
+#      列表字段永远不会返回 null（唯一例外是尚未加载时的本地状态）。
+#    - 因此判断「有没有数据」请用 `records.length === 0`，
+#      判断「服务端是否返回了该字段」请用 `'records' in data`，两者不要混用。
+#
+# 3. 禁止用 0 / '' / false 代替未知（D-M1-09）
+#    - 金额未知：annualRevenue = null（不是 '0'、不是 '0.00'）。
+#    - 邮箱未知：email = null（不是 ''）；无邮箱时 contactability = NO_EMAIL、
+#      emailStatus = 服务端给的默认值，二者由服务端判定，客户端不要自行推断。
+#    - 网站未知：website = null（旧的 '' 哨兵值已废弃）。
+#    - 布尔未知：pcbRelated = null（不是 false）；false 只表示「明确判定为不相关」。
+#    - 计数未知：emailsDelivered = null（不是 0），且此时 deliveryEventsReliable = false，
+#      前端必须显示「数据不可用」而不是显示 0。
+#    - 评级未知：leadGrade = null；筛选时用 grade=UNKNOWN 表达「未评级」，
+#      UNKNOWN 是筛选值，不是存储值。
+#    - 时刻未知：date-time 字段为 null（不是 0、不是 '1970-01-01T00:00:00Z'）。
+#
+# 4. 数字与金额
+#    - 所有 ID（公司、联系人、任务、活动、导入任务）在传输层一律是 string（D-M1-05），
+#      前端不得 parseInt 后回传，也不得假设它是自增整数。
+#    - 金额是十进制字符串（D-M1-08）：annualRevenue = '12500000.00'。
+#      展示时用字符串格式化，禁止先 parseFloat 再累加；不同币种永不相加。
+#    - 所有时刻是 ISO 8601 UTC 字符串（D-M1-06），带 Z 后缀，前端按本地时区渲染。
+#
+# 5. 错误处理
+#    - 失败封套的 code 是真实 HTTP 状态码数值，message 是英文单句，
+#      details.errorKey 是 21 个冻结键之一，details.fieldErrors[] 为字段级明细。
+#    - 客户端应以 details.errorKey 为分支依据，**不要**匹配 message 文本。
+#    - details 里未在本文件声明的键（additionalProperties: true）必须忽略而非报错。
+#    - 响应头 X-Request-Id 与服务端日志一致，报障时必须带上传入值（D-M1-26）。
+#    - 幂等：POST /companies、PUT /companies/{id}、POST /contacts、PUT /contacts/{id}、
+#      POST /contacts/batch-import 接受 Idempotency-Key；同一键在 TTL 内重放返回首次结果，
+#      键冲突返回 409 IDEMPOTENCY_CONFLICT，进行中返回 409 IDEMPOTENCY_IN_PROGRESS。
+#
+# 6. 本文件与运行时文档的关系
+#    - 本文件是 M1 冻结契约，运行时文档由 springdoc 生成，两者需机器比对；
+#      任何字段增减都要先改本文件并走 M1-CONTRACT-FREEZE §9 变更流程。
+# =============================================================================
