@@ -75,6 +75,18 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("contacts", "source_url")).isTrue();
         assertThat(columnExists("contacts", "archived_by")).isTrue();
 
+        // V6（J09）：Outbox/Inbox、死信、作业表。
+        assertThat(tableExists("outbox_events")).isTrue();
+        assertThat(tableExists("consumer_inbox")).isTrue();
+        assertThat(tableExists("dead_letter_events")).isTrue();
+        assertThat(tableExists("crawl_tasks")).isTrue();
+        assertThat(columnExists("crawl_tasks", "lease_token")).isTrue();
+        assertThat(columnExists("crawl_tasks", "cancel_requested_at")).isTrue();
+        assertThat(columnExists("crawl_tasks", "terminal_reason")).isTrue();
+        // V7（J09）：结果回执唯一键。
+        assertThat(tableExists("crawl_task_results")).isTrue();
+        assertThat(columnExists("crawl_task_results", "event_id")).isTrue();
+
         List<String> history = migrationHistory();
         // Flyway 把迁移描述中的下划线规范化为空格：1 / root and core tables。
         assertThat(history).anyMatch(entry -> entry.startsWith("1\t") && entry.contains("root and core tables"));
@@ -83,11 +95,34 @@ class FlywayMigrationPostgresTest {
         assertThat(history).anyMatch(entry -> entry.startsWith("4\t") && entry.contains("contact crm tables"));
         // V5（J08 联调）：products 列类型修正。
         assertThat(history).anyMatch(entry -> entry.startsWith("5\t") && entry.contains("products column text"));
+        // V6（J09）：消息基座与作业表。
+        assertThat(history).anyMatch(entry -> entry.startsWith("6\t") && entry.contains("outbox inbox and jobs"));
+        // V7（J09）：结果回执审计表（幂等约束）。
+        assertThat(history).anyMatch(entry -> entry.startsWith("7\t") && entry.contains("crawl task results"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(5);
+        assertThat(migrationHistory()).hasSize(7);
+    }
+
+    // ---- V7（J09）：结果回执幂等约束 ----------------------------------------
+
+    @Test
+    void uniqueConstraintRejectsDuplicateResultAttempt() throws Exception {
+        exec("INSERT INTO crawl_tasks (id, owner_id, task_name, source_type, status, attempt, max_attempts,"
+                + " due_at, version, created_at, updated_at)"
+                + " VALUES (9601, 8, 'V7 Task', 'LINKEDIN', 'PENDING', 0, 5, now(), 0, now(), now())");
+        exec("INSERT INTO crawl_task_results (id, task_id, owner_id, attempt, status, total_found,"
+                + " imported_count, duplicate_count, failed_count, event_id, recorded_at)"
+                + " VALUES (9602, 9601, 8, 1, 'COMPLETED', 10, 8, 1, 1,"
+                + " '11111111-1111-1111-1111-111111111102'::uuid, now())");
+        assertThatThrownBy(() -> exec("INSERT INTO crawl_task_results (id, task_id, owner_id, attempt, status,"
+                + " total_found, imported_count, duplicate_count, failed_count, event_id, recorded_at)"
+                + " VALUES (9603, 9601, 8, 1, 'COMPLETED', 10, 8, 1, 1,"
+                + " '11111111-1111-1111-1111-111111111103'::uuid, now())"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_crawl_task_results_attempt");
     }
 
     @Test

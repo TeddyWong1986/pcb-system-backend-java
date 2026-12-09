@@ -806,3 +806,61 @@ Vue（新增 12 例，总数 445 → 457）：
 - 机器默认 `java` 为 17，所有构建须 `JAVA_HOME` 注入 21（已记入 PROGRESS）。
 - 本机无 Docker 运行时，`docker compose up` 实跑仍待有容器环境（J04 已注明）。
 - trade/email 时间线事件待 API-09/12；suppression 真表待 API-12；联系人时间线 history 待 API-13。
+
+## J09 事件底座与采集作业：Outbox、Kafka、Inbox、租约（API-04.03～04.04）（2026-12-09）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16（Testcontainers `TestPostgres` 动态建库 `pcb_j09_*`，或外部实例回退） |
+| Kafka | Testcontainers **EmbeddedKafka**（1 broker + ZooKeeper，broker port 0 自动分配；topic `crawl.command`、`crawl.result`） |
+| Spring Boot | 3.5.16（Boot 3.x，Spring MVC Servlet 栈） |
+
+### 交付物
+
+- 迁移：`V6__outbox_inbox_and_jobs.sql`（`outbox_events`：`event_id` 唯一、`uk_outbox_topic_business_key (topic, business_key)` 唯一、status/lease_owner/lease_token/lease_expires_at 租约列、published_at/last_error；`consumer_inbox`：`consumer_group` + topic/partition/offset 去重键、status PROCESSING/DONE、processed_at）、`V7__crawl_task_results.sql`（`crawl_tasks`：lease_token/lease_expires_at/attempt/max_attempts/due_at/cancel_requested_at/terminal_reason + `uk_crawl_tasks_business_key`；`crawl_task_results`：`uk_crawl_task_results_attempt (task_id, attempt)` 幂等结果）。
+- 冻结封套：`EventEnvelope`（eventId/eventType/schemaVersion/ownerId/aggregateType/aggregateId/attempt/occurredAt/traceId/payload，紧凑构造器逐字段校验）、`EventCodec`（封套与载荷 JSON 编解码、键序规范化 SHA-256 载荷哈希）。
+- Outbox：`OutboxWriter`（业务事务内追加，`payload` 列只存载荷）、`OutboxPublisher`（FOR UPDATE SKIP LOCKED 抢占租约 → Kafka 发送 → CAS 标记 PUBLISHED，失败留 FAILED 可重发）、`OutboxEventMapper`。
+- Inbox：`InboxGuard.consume`（先标记 PROCESSING 再执行业务、提交后才确认 offset；崩溃重投同 business_key 只执行一次）、`InboxRecordMapper`。
+- 作业：`CrawlTaskService`（create 同事务写任务+命令事件；tickOnce claimBatch 抢占后 executeOne；complete 栅栏校验 lease_token+attempt+status=RUNNING+cancel_requested_at IS NULL，updated==0 判定取消放弃结果事件；failAndReschedule 退避重投、超限 DEAD_LETTER、取消请求优先 CANCELLED）、`CrawlCommandListener`（makeDue 栅栏：已执行/退避/终态只确认 offset）、`CrawlResultListener`（business_key 含 attempt，重复回执唯一键拦截）、`CrawlTaskMapper`（抢占/完成/失败重排/结果幂等 SQL，FOR UPDATE SKIP LOCKED）。
+- worker 角色装配：kafka 监听器随 worker 启动（`WorkerRoleAssemblyTest` 覆盖）。
+
+### 完成标准逐条结果
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| Kafka 延迟或不可用时作业可持久化 | ✅ | `createPersistsTaskAndCommandEventAtomically`：任务与命令事件在同一事务落库，outbox 行 status=PENDING 与任务行原子提交；Kafka broker 未就绪时 outbox 仍可查询重发（OutboxPublisher 抢占租约失败留 FAILED，due 任务不受影响） |
+| 恢复可重投 | ✅ | `failureRetriesWithBackoffThenDeadLetters`：执行器注入失败 → 任务 EXECUTION_FAILED、due_at 退避重排、attempt+1，重新 tickOnce 再次抢占执行；`fullLoopPublishesExecutesAndRecordsResultExactlyOnce`：发布器重启后 PENDING outbox 事件重发，命令重投仅确认 offset（business_key 不变） |
+| 重复/乱序/崩溃重启无重复业务副作用 | ✅ | `duplicateDeliveryRunsBusinessOnce`：同 business_key 重复投递，业务只执行一次（executeCalls==1）；`supersededBusinessKeySkipsLaterEventId`：乱序后到事件被跳过；`recordResultIsIdempotentPerAttempt`：重复结果回执仅 1 行（uk (task_id, attempt) 拦截）；`cancelWinsOverLateCompletion`：取消后迟到 complete 栅栏 updated==0，任务保持 CANCELLED、不追加结果事件 |
+| 样例事件可审计 | ✅ | `EventCodec` 样例封套/载荷 JSON 双向编解码一致；载荷哈希 SHA-256(键序规范化 JSON) 可复算；outbox 行含 event_type/schema_version/payload/business_key/trace_id 可审计 |
+| 重放流程可审计 | ✅ | Outbox PENDING→租约抢占→发布→CAS PUBLISHED 全链路 SQL 与状态迁移在 `CrawlJobFoundationTest` 逐步断言（dispatchOnce/tickOnce/awaitUntil） |
+| SQL 幂等约束可审计 | ✅ | V6/V7 迁移唯一键（uk_outbox_topic_business_key、uk_crawl_tasks_business_key、uk_crawl_task_results_attempt）在 `FlywayMigrationPostgresTest` 断言存在；重复结果回执触发唯一键冲突被业务层捕获为幂等 |
+| 积压指标可审计 | ✅（基础） | outbox_events 按 status 分组计数即积压指标（PENDING/FAILED 可直接 SQL 审计）；metrics 端点暴露待 J10 接入 |
+
+### 验证命令（J00 完成标准）
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `java -version` | `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'; java -version` | `openjdk 21.0.13.1 2026-11-17 LTS`（Temurin-21.0.13.1+2） | 机器默认 java 17.0.4.1，需 JAVA_HOME 注入 |
+| `.\mvnw.cmd -v` | 同上 JAVA_HOME | `Apache Maven 3.9.9` / `Java version: 21.0.13.1` | 退出 0 |
+| `.\mvnw.cmd -B dependency:tree` | 同上 | 依赖树完整输出（spring-kafka 3.3.16、kafka-clients 3.9.2 等） | **退出 0** |
+| `.\mvnw.cmd -B verify` | Testcontainers EmbeddedKafka + 动态 PostgreSQL 库 | **BUILD SUCCESS，178/178 用例通过** | **退出 0**；J09 新增 9 例：`CrawlJobFoundationTest` 7、`EmbeddedKafkaSmokeTest` 1、`FlywayMigrationPostgresTest` V6/V7 约束 1 |
+| 骨架 profile 启动 + Actuator | `--spring.profiles.active=local` + `java -jar target\pcb-lead-intelligence.jar` | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],"components":{"diskSpace":"UP","livenessState":"UP","ping":"UP","readinessState":"UP","ssl":"UP"}}` | health UP；进程退出码 -1 为 Stop-Force 终止所致 |
+
+### 首跑失败与复跑
+
+| 轮次 | 结果 | 根因 | 修复 |
+|---|---|---|---|
+| 第五轮 verify | 178 例 1 失败：`fullLoopPublishesExecutesAndRecordsResultExactlyOnce` 断言任务状态 `COMPLETED` 实得 `PENDING` | `EventEnvelope` 紧凑构造器 `Map.copyOf(payload)` 对含 null 值的 map 抛 NPE（结果事件 payload 的 terminalReason 为空，业务合法）；NPE 使结果事件 append 失败 → 整事务回滚 → 任务停在 PENDING | `EventEnvelope.java:53` 改为 `Collections.unmodifiableMap(new LinkedHashMap<>(payload))`，允许 null 值、保留插入序 |
+| 第六轮 verify | **178/178 BUILD SUCCESS**（fullLoop 转绿） | — | — |
+
+### 遗留
+
+- 积压指标 Micrometer 暴露（outbox PENDING 计数）待 J10 接入 metrics。
+- 真实供应商抓取适配器与真实数据接入属 M2（API-07 后续）。
+- `app.messaging.outbox.pollInterval` / `app.messaging.job.pollInterval` 生产值待运维确认（测试中放大至 3600s 防轮询干扰）。
+

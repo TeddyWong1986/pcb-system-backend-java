@@ -17,6 +17,11 @@ management:
       enabled: false
     kafka:
       enabled: false
+    # J09 的 messaging 指标直接查 outbox / consumer_inbox / crawl_task 表；骨架期没有库，
+    # 保留它会把聚合健康拖成 DOWN，违背「无 PostgreSQL 也能启动」的骨架契约。
+    # api / worker profile 不覆盖此项，指标照常生效。
+    messaging:
+      enabled: false
 
 logging:
   level:

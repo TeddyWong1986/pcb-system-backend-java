@@ -132,6 +132,17 @@
       <artifactId>postgresql</artifactId>
       <scope>test</scope>
     </dependency>
+
+    <!--
+      J09：Kafka 基础设施测试夹具。spring-kafka-test 的 EmbeddedKafkaBroker 在测试 JVM 内起一个真实
+      Kafka（KRaft），不依赖 Docker：Q-13/Q-14 的投递/确认/断连故障验证因此可以在单机 `mvn verify` 内
+      真实跑通。数据库侧仍用 TestPostgres（外部实例优先，否则 Testcontainers postgres:16-alpine）。
+    -->
+    <dependency>
+      <groupId>org.springframework.kafka</groupId>
+      <artifactId>spring-kafka-test</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>

@@ -67,12 +67,14 @@ public final class TestPostgres {
     }
 
     /**
-     * 在外部实例上创建隔离数据库（容器模式自带全新库，无需创建）。
+     * 创建隔离数据库。容器与外部两种模式都要建：容器模式自带的是 {@code pcb_j03}，
+     * 而按用例隔离的库（{@code pcb_j03_idem_&lt;ns&gt;} 等）仍需 CREATE，否则 Flyway 连库即报
+     * {@code FATAL: database "..." does not exist}。
+     *
+     * <p>DROP/CREATE DATABASE 不能连到目标库本身，改连维护库 postgres；容器模式下
+     * {@code pcb} 同样是超级用户，语句一致。
      */
     public static void createDatabase(String databaseName) throws SQLException {
-        if (container != null) {
-            return;
-        }
         // DROP/CREATE DATABASE 不能连到目标库本身，改连维护库 postgres。
         String adminUrl = jdbcUrl.substring(0, jdbcUrl.lastIndexOf('/') + 1) + "postgres";
         try (Connection connection = DriverManager.getConnection(adminUrl, username, password);
