@@ -1,6 +1,7 @@
 # Worker 角色：无 Servlet 容器，靠非守护线程常驻；Kafka 监听器在此角色启用。
 spring:
   main:
+    web-application-type: none
     keep-alive: true
   flyway:
     enabled: false

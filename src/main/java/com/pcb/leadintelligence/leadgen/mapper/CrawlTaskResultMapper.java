@@ -54,4 +54,13 @@ public interface CrawlTaskResultMapper extends BaseMapper<CrawlTaskResult> {
              ORDER BY attempt, recorded_at
             """)
     List<CrawlTaskResult> findByTaskId(@Param("taskId") long taskId);
+
+    /** 最近一次回执（API-07.03 读取时推导 target/total；无回执返回 null）。 */
+    @Select("""
+            SELECT * FROM crawl_task_results
+             WHERE task_id = #{taskId}
+             ORDER BY attempt DESC, recorded_at DESC
+             LIMIT 1
+            """)
+    CrawlTaskResult findLatestByTaskId(@Param("taskId") long taskId);
 }

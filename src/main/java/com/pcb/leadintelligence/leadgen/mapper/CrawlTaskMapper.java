@@ -56,7 +56,7 @@ public interface CrawlTaskMapper extends BaseMapper<CrawlTask> {
              FROM claimed
             WHERE t.id = claimed.id
             RETURNING t.id, t.owner_id, t.task_name, t.source_type, t.keyword, t.country_code,
-                      t.config, t.status, t.attempt, t.max_attempts, t.due_at, t.lease_owner,
+                      t.search_id, t.config, t.status, t.attempt, t.max_attempts, t.due_at, t.lease_owner,
                       t.lease_token, t.lease_expires_at, t.cancel_requested_at, t.terminal_reason,
                       t.last_error, t.total_found, t.imported_count, t.duplicate_count,
                       t.failed_count, t.version, t.created_at, t.updated_at
@@ -211,9 +211,134 @@ public interface CrawlTaskMapper extends BaseMapper<CrawlTask> {
             """)
     List<CrawlTask> findRecentByOwner(@Param("ownerId") long ownerId, @Param("limit") int limit);
 
+    /**
+     * 采集任务分页（J11，API-07.03）：可选 status / sourceType 过滤，按创建时间倒序。
+     *
+     * <p>与列表页配套的是 {@link #countPageByOwner} 与 {@code countByStatus}（stats 卡）：
+     * 一次列表请求固定 3 条语句，不按行回查（数据中心与 Lead Generation 共享路由，
+     * 大分页必须避免逐行查询）。
+     */
+    @Select("""
+            <script>
+            SELECT * FROM crawl_tasks
+             WHERE owner_id = #{ownerId}
+            <if test="status != null and status != ''">AND status = #{status}</if>
+            <if test="sourceType != null and sourceType != ''">AND source_type = #{sourceType}</if>
+             ORDER BY created_at DESC, id DESC
+             LIMIT #{limit} OFFSET #{offset}
+            </script>
+            """)
+    List<CrawlTask> findPageByOwner(@Param("ownerId") long ownerId,
+                                    @Param("status") String status,
+                                    @Param("sourceType") String sourceType,
+                                    @Param("limit") int limit,
+                                    @Param("offset") int offset);
+
+    @Select("""
+            <script>
+            SELECT COUNT(*) FROM crawl_tasks
+             WHERE owner_id = #{ownerId}
+            <if test="status != null and status != ''">AND status = #{status}</if>
+            <if test="sourceType != null and sourceType != ''">AND source_type = #{sourceType}</if>
+            </script>
+            """)
+    long countPageByOwner(@Param("ownerId") long ownerId,
+                          @Param("status") String status,
+                          @Param("sourceType") String sourceType);
+
+    /**
+     * 重试（API-07.03）：只有失败/死信/取消的终态任务可重排attempt 归零、due_at=now，
+     * 清掉取消意图与终态原因；命令事件由 Service 另发（Inbox 业务键含 attempt，
+     * 不会撞上首次执行的已确认事件）。
+     */
+    @Update("""
+            UPDATE crawl_tasks
+               SET status = 'PENDING',
+                   attempt = 0,
+                   due_at = #{now},
+                   cancel_requested_at = NULL,
+                   terminal_reason = NULL,
+                   last_error = NULL,
+                   lease_owner = NULL,
+                   lease_token = NULL,
+                   lease_expires_at = NULL,
+                   updated_at = #{now},
+                   version = version + 1
+             WHERE id = #{id}
+               AND owner_id = #{ownerId}
+               AND status IN ('FAILED', 'DEAD_LETTER', 'CANCELLED')
+            """)
+    int retry(@Param("id") long id, @Param("ownerId") long ownerId, @Param("now") OffsetDateTime now);
+
+    /** 某来源的任务数（数据源页 taskCount，一条分组查询，不逐来源回查）。 */
+    @Select("""
+            SELECT source_type AS source_type, COUNT(*) AS total
+              FROM crawl_tasks
+             WHERE owner_id = #{ownerId}
+             GROUP BY source_type
+            """)
+    List<SourceCount> countBySourceForOwner(@Param("ownerId") long ownerId);
+
+    /** 搜索父任务下的采集子任务（API-07.02 详情/结果页，一条查询）。 */
+    @Select("""
+            SELECT * FROM crawl_tasks
+             WHERE owner_id = #{ownerId} AND search_id = #{searchId}
+             ORDER BY id
+            """)
+    List<CrawlTask> findBySearch(@Param("ownerId") long ownerId, @Param("searchId") long searchId);
+
+    /** 子任务回写搜索锚点（SearchService 建任务后调用；create 阶段不知道搜索 ID）。 */
+    @Update("UPDATE crawl_tasks SET search_id = #{searchId} WHERE id = #{id}")
+    int linkSearch(@Param("id") long id, @Param("searchId") long searchId);
+
+    /** 来源聚合行。 */
+    class SourceCount {
+
+        private String sourceType;
+
+        private Long total;
+
+        public String getSourceType() {
+            return sourceType;
+        }
+
+        public void setSourceType(String sourceType) {
+            this.sourceType = sourceType;
+        }
+
+        public Long getTotal() {
+            return total;
+        }
+
+        public void setTotal(Long total) {
+            this.total = total;
+        }
+    }
+
     /** 各状态任务数，用于积压与健康指标。 */
     @Select("SELECT status, COUNT(*) AS total FROM crawl_tasks GROUP BY status")
     List<StatusCount> countByStatus();
+
+    /** 某 Owner 的各状态任务数（API-07.03 统计卡，一条 GROUP BY 查询）。 */
+    @Select("""
+            SELECT status, COUNT(*) AS total
+              FROM crawl_tasks
+             WHERE owner_id = #{ownerId}
+             GROUP BY status
+            """)
+    List<StatusCount> countByStatusForOwner(@Param("ownerId") long ownerId);
+
+    /** 详情读取（API-07.03）：显式列，不走 SELECT *。 */
+    @Select("""
+            SELECT id, owner_id, task_name, source_type, keyword, country_code, search_id, config,
+                   status, attempt, max_attempts, due_at, lease_owner, lease_token,
+                   lease_expires_at, cancel_requested_at, terminal_reason, last_error,
+                   total_found, imported_count, duplicate_count, failed_count, version,
+                   created_at, updated_at
+              FROM crawl_tasks
+             WHERE owner_id = #{ownerId} AND id = #{id}
+            """)
+    CrawlTask findByOwnerAndId(@Param("ownerId") long ownerId, @Param("id") long id);
 
     /** 最老的可执行任务已等待秒数；队列为空时返回 {@code null}。 */
     @Select("""

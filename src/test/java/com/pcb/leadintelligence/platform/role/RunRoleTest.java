@@ -14,6 +14,8 @@ class RunRoleTest {
     @CsvSource({
             "api,API",
             "worker,WORKER",
+            "collector,COLLECTOR",
+            "mock-upstream,MOCK_UPSTREAM",
             "migration,MIGRATION",
             "'  API  ',API",
             "Worker,WORKER"

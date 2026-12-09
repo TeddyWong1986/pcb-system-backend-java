@@ -35,6 +35,9 @@ public class CrawlTask {
 
     private String countryCode;
 
+    /** 所属搜索父任务（J11，API-07.02）；独立创建的任务为 null。 */
+    private Long searchId;
+
     /** 来源配置快照（JSONB），由采集 Worker 解释；本层只负责原样存取。 */
     @TableField(typeHandler = JsonbTextTypeHandler.class, jdbcType = JdbcType.OTHER)
     private String config;
@@ -125,6 +128,14 @@ public class CrawlTask {
 
     public void setCountryCode(String countryCode) {
         this.countryCode = countryCode;
+    }
+
+    public Long getSearchId() {
+        return searchId;
+    }
+
+    public void setSearchId(Long searchId) {
+        this.searchId = searchId;
     }
 
     public String getConfig() {

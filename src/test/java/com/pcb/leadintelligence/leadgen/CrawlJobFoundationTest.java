@@ -132,7 +132,7 @@ class CrawlJobFoundationTest {
 
     @AfterEach
     void cleanTables() {
-        jdbc.execute("TRUNCATE crawl_task_results, crawl_tasks, outbox_events, consumer_inbox, dead_letter_events");
+        jdbc.execute("TRUNCATE raw_data, crawl_task_logs, crawl_task_results, crawl_tasks, outbox_events, consumer_inbox, dead_letter_events");
         executeCalls.set(0);
         failNext.set(Boolean.FALSE);
     }

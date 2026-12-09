@@ -202,6 +202,18 @@ public class CompanyService {
 
     // ------------------------------------------------------------------ update
 
+    /** 归一化名称占用查询（原始记录导入的疑似重复检测：命中即 SENT_TO_REVIEW）。 */
+    @Transactional(readOnly = true)
+    public Long findNormalizedNameHolder(long ownerId, String companyName) {
+        return companyMapper.findNormalizedNameHolder(ownerId, companyName.trim().toLowerCase());
+    }
+
+    /** 域名占用查询（原始记录导入的 LINKED_EXISTING 判定：命中即关联已有公司，不新建）。 */
+    @Transactional(readOnly = true)
+    public Long findDomainHolder(long ownerId, String website) {
+        return companyMapper.findDomainHolder(ownerId, normalizeDomain(website), null);
+    }
+
     /** 部分更新 + 乐观并发：缺 version 422 VERSION_REQUIRED；归档公司 409 COMPANY_ARCHIVED；版本不符 409 STALE_VERSION（details.currentVersion）。 */
     @Transactional
     public CompanyUpdateResultDto update(AuthenticatedOwner owner, String companyId, CompanyUpdatePayload payload) {

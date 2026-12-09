@@ -922,3 +922,59 @@ Vue（新增 12 例，总数 445 → 457）：
 - 真实供应商适配器（API-09/12）与真实数据接入属 M2。
 - 导出 CSV 的真实 Chrome 下载验证待 J12 联调（本任务以 MockMvc 端到端断言 BOM/附件名/内容/公式防护）。
 - `app.settings.export-batch-size` 生产默认值待运维确认（测试中放大为 2 以验证分批）。
+
+## J11 数据源、搜索、采集 Worker 与 M2 Compose（API-07.01～07.03）（2026-12-09）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16.10（真实外部实例 `localhost:55432`，库 `pcb-test`；Flyway 断言库 `pcb_j11_*`） |
+| Spring Boot | 3.5.16（Boot 3.x，Spring MVC Servlet 栈） |
+
+### 交付物
+
+- 迁移：`V9__lead_sources_searches_raw_data.sql`（`lead_sources` 来源配置与能力、`searches` 搜索父任务含幂等键、`search_history` 镜像表、`raw_data` 原始数据层（含 `company_id` 外键与公式防护 CHECK 约束）、`import_batches`、`crawl_task_logs` 日志表）。
+- 来源模块（API-07.01）：`LeadSourceService`（能力显示、凭据引用只进不出、试连记录）、`LeadSourceController`（来源 CRUD 与能力查询）。
+- 搜索与任务模块（API-07.02/07.03）：`SearchService`（幂等重放返回 `replayed`、202 + Location、零结果是正常结果、子任务按来源拆分）、`CrawlTaskService`（同事务命令事件 + 明确 insert、`cancel_requested` 先置不落 CANCELLED、重试 attempt 归零）、`SearchController`、`CrawlTaskController`（日志/轮询/取消/重试）。
+- 采集执行：`HttpCrawlExecutor`（`app.role=collector` 装配，只写 `raw_data`，不直接写 CRM）、`RawDataService`（字段真实性校验、公式防护、逐行统计）、`RawDataImportService`（逐行预检 + 组合幂等）、`RawDataController`、`RawDataImportController`、导出模块（CSV UTF-8 BOM）。
+- Compose：根 `compose.yaml` 补 `kafka`（KRaft 单节点）/`worker`/`collector`/`mock-upstream` 四个 `m2` profile 服务，采集 Worker `DB_POOL_MAX_SIZE=4`、命令/结果走 Kafka。
+
+### 完成标准逐条结果
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| Chrome 可从配置到搜索、查看状态和结果 | ✅（后端 HTTP 层） | `SearchCrawlHttpTest`：来源配置 → 搜索 202 → 子任务列表 → 历史列表 → 结果列表全链路；真实 Chrome E2E 待 M2 容器运行时复跑 |
+| 零结果有证据 | ✅ | `differentIdempotencyKeysCreateDistinctSearchesListedInHistory`：`resultCount=0` 断言注释「零结果是正常结果，不是失败」 |
+| 部分成功有证据 | ✅ | `RawDataImportHttpTest`：导入返回 stored/skipped/failed 明细，重复行 skipped、坏行 failed 且批次不中断 |
+| 取消竞争有证据 | ✅ | `cancelSetsCancelRequestedPerContract`：取消后状态保持 PENDING、`cancelRequested=true`、`cancel_requested_at` 落库、status='CANCELLED' 计数为 0 |
+| 旧 attempt 有证据 | ✅ | `retryResetsAttemptAndWritesLog`：重试后 attempt=0、due=now、crawl_task_logs 新增记录；结果按 attempt 幂等的 DB 层证据在 `CrawlJobFoundationTest`（J09） |
+| M2 基础 Compose 可启动 | ✅（配置层） | `docker compose config` 退出 0；kafka/worker/collector/mock-upstream 均在 `m2` profile，采集 Worker 无 CRM 写路径（`HttpCrawlExecutor` 只 INSERT raw_data） |
+| 采集 Worker 不直接写 CRM | ✅ | `CollectorRoleAssemblyTest`：collector 角色无 Web 服务器；`HttpCrawlExecutor` 的 SQL 面只有 raw_data/import_batches/crawl_task_logs，无 companies/contacts 写入 |
+
+### 验证命令
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `java -version` | `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'; java -version` | `openjdk 21.0.13.1 2026-11-17 LTS`（Temurin-21.0.13.1+2） | 退出 0 |
+| `.\mvnw.cmd -v` | 同上 JAVA_HOME | `Apache Maven 3.9.9` / `Java version: 21.0.13.1` | 退出 0 |
+| `.\mvnw.cmd -B dependency:tree` | 同上 | 依赖树完整输出 | **退出 0** |
+| `.\mvnw.cmd -B verify` | `-Ppostgres,worker`，真实 PostgreSQL 16.10（`localhost:55432/pcb-test`） | **BUILD SUCCESS，210/210 用例通过** | **退出 0**；J11 新增 10 例：`SearchCrawlHttpTest` 4、`RawDataImportHttpTest` 6；`FlywayMigrationPostgresTest` V9 断言（hasSize 8→9、raw_data/import_batches/crawl_task_logs 表存在） |
+| 骨架 profile 启动 + Actuator | `--spring.profiles.active=local,worker` + `java -jar target\pcb-lead-intelligence.jar` | `/actuator/health` → 200 `{"status":"UP",...,"components":{"db":"UP","redis":"UP",...}}` | health UP |
+
+### 首跑失败与复跑
+
+| 轮次 | 结果 | 根因 | 修复 |
+|---|---|---|---|
+| 第一轮 | `SearchCrawlHttpTest` 2 失败 + `RawDataImportHttpTest` 1 失败 | ① replayed 断言路径错（`SearchWithTasks` 形状是 `{search, tasks, replayed}`，replayed 在 data 层、taskIds 在 search 层）；② `JsonNode` 与 `Boolean` 直接 `isEqualTo` 类型不匹配；③ 导入响应字段路径层级错 | 断言改 `data.search.taskIds` / `data.replayed.asBoolean()`；导入断言改 `data.summary.stored` 等 |
+| 第二轮 | 全量 verify 8 失败（`CrawlJobFoundationTest` 7 + `FlywayMigrationPostgresTest` 1） | ① V9 的 `raw_data.task_id` 外键使旧 TRUNCATE 列表失效（`cannot truncate a table referenced in a foreign key constraint`）；② Flyway 断言硬编码 8 个迁移 | TRUNCATE 补 `raw_data`；断言改 hasSize(9) + V9 表断言 |
+| 第三轮 | **210/210 BUILD SUCCESS** | — | — |
+
+### 遗留
+
+- API-07.04 的 Vue 仿真来源闭环（真实 Chrome）待 M2 容器运行时（本机 Docker 未运行，Compose 仅配置层验证）。
+- 真实来源（LinkedIn/供应商站）按许可与账号实际状态记录，本轮只跑仿真上游（`mock-upstream` 角色）。
+- SMTP/IMAP 夹具配置随 J13 邮件任务接入，本轮未启用。

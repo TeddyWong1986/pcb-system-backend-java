@@ -107,6 +107,23 @@ app:
   # 因此用部署配置指定 Owner 时区（IANA 名），默认 UTC。可用 DASHBOARD_OWNER_TIME_ZONE 覆盖。
   dashboard:
     owner-time-zone: ${DASHBOARD_OWNER_TIME_ZONE:UTC}
+  # 采集（J11）：Worker/Collector 调用的仿真上游地址；真实来源按许可另行接入。
+  crawl:
+    mock-upstream-url: ${CRAWL_MOCK_UPSTREAM_URL:http://localhost:8090}
+  # 邮件夹具（J11 M2 只启用所需夹具；J13+ 真实邮件测试用）。本轮不连接真实邮箱。
+  mail:
+    smtp:
+      host: ${MAIL_SMTP_HOST:}
+      port: ${MAIL_SMTP_PORT:2525}
+      username: ${MAIL_SMTP_USERNAME:}
+      password: ${MAIL_SMTP_PASSWORD:}
+      from: ${MAIL_SMTP_FROM:leads@pcb.example}
+    imap:
+      host: ${MAIL_IMAP_HOST:}
+      port: ${MAIL_IMAP_PORT:143}
+      username: ${MAIL_IMAP_USERNAME:}
+      password: ${MAIL_IMAP_PASSWORD:}
+      folder: ${MAIL_IMAP_FOLDER:INBOX}
   # 认证默认值对齐 api-integration/API-CONTRACT.md §2 与 M1-CONTRACT-FREEZE.md D-M1-27。
   # 所有值都可以用环境变量覆盖：生产部署不应要求改打包进 jar 的配置文件。
   auth:

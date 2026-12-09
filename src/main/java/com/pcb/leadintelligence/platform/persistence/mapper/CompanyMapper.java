@@ -149,6 +149,10 @@ public interface CompanyMapper extends BaseMapper<Company> {
     @Select("SELECT * FROM companies WHERE id = #{id} AND owner_id = #{ownerId}")
     Company findById(@Param("ownerId") Long ownerId, @Param("id") Long id);
 
+    /** 归一化名称占用查询（原始记录导入时的疑似重复检测）。 */
+    @Select("SELECT id FROM companies WHERE owner_id = #{ownerId} AND normalized_name = #{normalizedName} LIMIT 1")
+    Long findNormalizedNameHolder(@Param("ownerId") Long ownerId, @Param("normalizedName") String normalizedName);
+
     /** 一条聚合 SELECT 的结果行（total 与 A–D/unknown 计数）。 */
     class CompanyGradeAggregate {
 

@@ -1,0 +1,22 @@
+# Collector 角色（J11 独立采集 Worker）：无 Servlet 容器、无 HTTP 端点，
+# 消费命令事件并执行 HTTP 采集，只写 raw_data（绝不直接写 CRM）。
+spring:
+  main:
+    web-application-type: none
+    keep-alive: true
+  flyway:
+    enabled: false
+  kafka:
+    listener:
+      auto-startup: ${KAFKA_LISTENER_AUTO_STARTUP:true}
+
+management:
+  # 非 Web 进程不暴露 HTTP 端点；运维通过进程存活与日志判断。
+  endpoints:
+    web:
+      exposure:
+        include: none
+
+logging:
+  level:
+    com.pcb.leadintelligence: INFO
