@@ -37,6 +37,20 @@ public final class EventContract {
     /** 聚合类型，写进 Outbox 便于按业务对象回溯。 */
     public static final String AGGREGATE_CRAWL_TASK = "crawl_task";
 
+    // ---------------------------------------------------------------------
+    // CHG-02（M1-CONTRACT-FREEZE §9）：J13 邮件发送事件。
+    // 邮件受理后发出 email.send.queued，worker 侧（J16）消费受理 QUEUED 作业。
+    // ---------------------------------------------------------------------
+
+    /** 邮件发送命令 topic：受理作业入队后发出，Worker 消费真实发送。 */
+    public static final String TOPIC_EMAIL_SEND = "pcb.email.send.v1";
+
+    /** 事件类型：邮件作业已受理（QUEUED）。 */
+    public static final String EVENT_EMAIL_SEND_QUEUED = "email.send.queued";
+
+    /** 聚合类型：发送作业。 */
+    public static final String AGGREGATE_EMAIL_SEND_JOB = "email_send_job";
+
     private EventContract() {
     }
 

@@ -96,10 +96,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-10.01 | 实现邮箱配置、凭据加密、SMTP/IMAP 试连 | Q-17 | 待开始 |
-| API-10.02 | 实现模板版本、变量校验及内容预览 | Q-18、Q-32 | 待开始 |
-| API-10.03 | 实现单封和批次预检、不可变审批快照、失效条件 | Q-18、Q-19 | 待开始 |
-| API-10.04 | 接入 Vue 写信弹窗、账号设置、确认和错误态 | Q-17、Q-18、Q-33 | 待开始 |
+| API-10.01 | 实现邮箱配置、凭据加密、SMTP/IMAP 试连 | Q-17 | 后端已完成（J13）：`email_accounts`（SMTP/IMAP 状态分别可诊断：CONNECTED/FAILED/AUTH_FAILED/TLS_ERROR/UNTESTED）+ J10 凭据边界加密（scope=smtp/imap，明文只写）+ MailProbeService 真实协议试连；响应/日志无明文凭据 |
+| API-10.02 | 实现模板版本、变量校验及内容预览 | Q-18、Q-32 | 后端已完成（J13）：`email_templates` + `email_template_versions` 不可变版本账本（改模板必出新版本）；渲染缺值 missing 阻断、未知路径 unknown 仅告警；预览指纹 SHA-256 |
+| API-10.03 | 实现单封和批次预检、不可变审批快照、失效条件 | Q-18、Q-19 | 后端已完成（J13）：`email_previews`（含 expires_at）+ `email_approvals` 不可变快照（批准人/指纹/载荷）；改账号/模板/内容/收件对象后旧 previewId 指纹失配 → 409 STATE_CONFLICT，须重新预览并批准；`approved=false` → 422 fieldErrors[].field="approved" |
+| API-10.04 | 接入 Vue 写信弹窗、账号设置、确认和错误态 | Q-17、Q-18、Q-33 | 后端契约就绪（J13）：信封形状经集成测试对齐；未批准/废弃审批被后端拒绝且 fieldErrors 可驱动 Chrome 字段错误；Vue 页面适配待前端任务 |
 
 ## API-11 发送作业与 Campaign
 

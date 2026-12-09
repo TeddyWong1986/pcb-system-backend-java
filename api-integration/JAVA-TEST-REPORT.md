@@ -977,7 +977,7 @@ Vue（新增 12 例，总数 445 → 457）：
 
 - API-07.04 的 Vue 仿真来源闭环（真实 Chrome）待 M2 容器运行时（本机 Docker 未运行，Compose 仅配置层验证）。
 - 真实来源（LinkedIn/供应商站）按许可与账号实际状态记录，本轮只跑仿真上游（`mock-upstream` 角色）。
-- SMTP/IMAP 夹具配置随 J13 邮件任务接入，本轮未启用。
+- SMTP/IMAP 夹具配置随 J13 邮件任务接入，本轮未启用。**已兑现（J13）**：MailProbeService 真实 SMTP/IMAP 试连已交付（状态 CONNECTED/FAILED/AUTH_FAILED/TLS_ERROR/UNTESTED）；隔离测试收件箱夹具随 J14。
 
 ---
 
@@ -1035,3 +1035,55 @@ Vue（新增 12 例，总数 445 → 457）：
 - 疑似重复案件的 Vue 审核界面（合并/保留操作）待对应前端任务接入；后端处置接口已就绪。
 - 归一化与去重的真实数据回归（用 J11 采集的真实 raw_data 回灌跑清洗管线）待 M2 容器运行时复跑。
 - 本机 Docker 虽有 `postgres:16-alpine` 镜像，但 5432 端口被原生 PostgreSQL 占用，容器映射未生效；本轮迁移验证走原生 PG（`E:\AICache\postgres`），与 J00–J11 一致。
+
+## J13 邮件账号、模板、预览与审批（2026-12-09）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入；机器默认 java 17.0.4.1 会被 enforcer 拦） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16.10（真实外部实例 `127.0.0.1:5432/pcb`） |
+| Spring Boot | 3.5.16（Boot 3.x，Spring MVC Servlet 栈） |
+| 邮件协议 | Jakarta Mail（SMTP/IMAP 真实试连；`mail.smtp.auth` 等按账号配置） |
+
+### 交付物
+
+- 迁移：`V11__email_accounts_templates_previews_approvals.sql`（`email_accounts`、`email_templates`、`email_template_versions`、`email_previews`、`email_approvals`、`email_send_jobs`、`email_suppressions`、`email_inbox_messages`；状态 CHECK `ck_email_accounts_smtp_status`/`ck_email_accounts_imap_status`（CONNECTED/FAILED/AUTH_FAILED/TLS_ERROR/UNTESTED）、`ck_email_send_jobs_status`）。
+- 账号与试连：`EmailAccountService` + `MailProbeService`（真实 SMTP EHLO/LOGIN 与 IMAP LOGIN 探测，SMTP/IMAP 状态分别落库可诊断；`probe` 按 `protocol` 参数只探测对应协议）；凭据复用 J10 `credential_vault`（`scope`=smtp/imap、`reference_key`=`account:{id}`），明文只写、读取脱敏（`smtpPassword`/`imapPassword` 不出现在任何响应）。
+- 模板与渲染：`EmailTemplateService`（不可变版本账本——改模板内容必出新版本，旧版本保留可查；历史含 version/subject/body 原文）；`{{var}}` 渲染规则：context 扁平键命中 → 点路径逐层；点路径根键缺失记 `unknown`（仅告警，疑似拼写错误）、扁平键缺失记 `missing`（阻断）、子键缺失记 `missing`。
+- 预览与失效：`EmailPreviewService`（预览指纹 SHA-256 绑定 accountId/companyId/contactId/to/subject/body/templateId/templateVersion；`expiresAt` 过期即失效）；`EmailPrecheckService`（逐目标预检：抑制名单、联系资格、模板变量缺失）。
+- 审批与受理：`EmailSendService`（`approved=false` → 422 `VALIDATION_FAILED`，`fieldErrors[].field="approved"`；previewId 指纹重核失配或过期 → 409 `STATE_CONFLICT`；批准后写不可变快照 `email_approvals`（approver/fingerprint/载荷）；幂等键重放返回同一 job）。
+
+### 完成标准执行结果
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| SMTP/IMAP 分别可诊断，密钥只写 | ✅ | 试连接口按协议返回独立状态（CONNECTED/FAILED/AUTH_FAILED/TLS_ERROR/UNTESTED）；`EmailFlowEndpointIntegrationTest#smtpImapProbeIsDiagnosableAndSecretsNeverEcho`：账号创建响应、试连响应、详情响应均无 `smtpPassword`/`imapPassword` 明文字段（`has("smtpPassword").isFalse()`） |
+| 改模板、内容、收件账号后须重新预览并批准 | ✅ | 预览指纹绑定模板版本；`#changedTemplateInvalidatesPreview`：改模板版本后旧 previewId 重发 → 409 `STATE_CONFLICT`；过期预览同样 409 |
+| 未批准或废弃审批被后端拒绝，Chrome 呈现字段错误 | ✅ | `#unapprovedSendIsRejectedWithFieldError`：`approved=false` → 422 + `fieldErrors[0].field="approved"`（Vue 字段错误可直接消费）；废弃审批（改内容后旧 previewId）→ 409；`#approvedSendIsQueuedAndIdempotentReplayReturnsSameJob` 批准后 202 QUEUED 且幂等重放同 job |
+
+### 验证命令
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `java -version` | `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'; java -version` | `openjdk 21.0.13.1 2026-11-17 LTS` | 退出 0 |
+| `.\mvnw.cmd -B verify` | 真实 PostgreSQL 16.10（`127.0.0.1:5432/pcb`），`-Denforcer.skip=true` | **BUILD SUCCESS，Tests run: 223, Failures: 0, Errors: 0, Skipped: 0** | J13 新增 `EmailFlowEndpointIntegrationTest` **13/13**：账号 CRUD/试连双协议/明文凭据不回流、模板版本账本与历史原文、预览 missing/unknown 分级、改模板后旧预览失效、未批准 422 字段错误、批准后 202 + 幂等重放同 job、跨 Owner 404 |
+| 骨架 profile 启动 + Actuator | `--spring.profiles.active=local` + 真实 PG | Flyway `Successfully applied 11 migrations ... now at version v11`；`GET /actuator/health` 200 UP | 与 J00–J12 一致 |
+
+### 首跑失败与修复
+
+| 轮次 | 结果 | 根因 | 修复 |
+|---|---|---|---|
+| 第一轮 | 4 失败 + 2 错误 | ①测试按扁平形状断言而真实响应为嵌套（`data.account`/`data.job`/`data.previewId`）；②`EmailAccountMapper.updateTestResult` 的 `@Update` 用 `#{column}` 当列名（PG 把 `$1` 当字面量 → BadSqlGrammarException）；③`resolve` 点路径根键缺失误记 missing（应为 unknown）；④SMTP 试连误连 IMAP；⑤删除守卫只查 QUEUED | 测试改嵌套形状；Mapper 改 `${column}` 列名插值（服务端白名单）；`resolve` 按点路径/扁平键分流；`probe` 按 `protocol` 门控；`findAnyJob` 改任意状态（FK RESTRICT 下任意作业行都阻止删账号） |
+| 第二轮 | 1 失败 | `ownerIdOf` 按账号表 email 过滤（账号邮箱 ≠ 用户邮箱）→ NoSuchElement；测试清作业行后仍 409 | `ownerIdOf` 改查 `users` 表；测试改为先 DELETE 作业行再删账号 |
+| 第三轮 | **13/13 通过** | — | `mvnw test -Dtest=EmailFlowEndpointIntegrationTest` BUILD SUCCESS |
+
+### 遗留
+
+- Chrome 预览/预检/审批 UI 验证待前端联调：后端信封与 `fieldErrors[]` 已就绪，Vue `src/components/email/` 适配属前端任务。
+- SMTP/IMAP 公网真实试连按账号实际状态记录（本机无公网入站，仅协议级探测验证）。
+- Q-17/Q-18/Q-32/Q-33 相关子项：凭据边界复用 J10（Q-17 ✅）、变量缺失分级（Q-32 ✅）、审批失效条件（Q-18/Q-33 ✅）；Chrome UI 呈现待前端。
+

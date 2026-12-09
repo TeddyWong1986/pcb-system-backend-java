@@ -119,11 +119,24 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("raw_data", "rejected_reason")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("10\t")
                 && entry.contains("datacenter cleaning dedupe"));
+        // V11（J13）：邮件账号、模板版本账本、预览指纹、审批快照、发送作业、抑制与收件箱。
+        assertThat(tableExists("email_accounts")).isTrue();
+        assertThat(tableExists("email_templates")).isTrue();
+        assertThat(tableExists("email_template_versions")).isTrue();
+        assertThat(tableExists("email_previews")).isTrue();
+        assertThat(tableExists("email_approvals")).isTrue();
+        assertThat(tableExists("email_send_jobs")).isTrue();
+        assertThat(tableExists("email_suppressions")).isTrue();
+        assertThat(tableExists("email_inbox_messages")).isTrue();
+        assertThat(columnExists("email_accounts", "checkpoint")).isTrue();
+        assertThat(columnExists("email_send_jobs", "idempotency_key")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("11\t")
+                && entry.contains("email accounts templates preview approval"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(10);
+        assertThat(migrationHistory()).hasSize(11);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

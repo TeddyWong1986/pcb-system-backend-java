@@ -87,6 +87,13 @@
       <artifactId>spring-kafka</artifactId>
     </dependency>
 
+    <!-- 邮件：Jakarta Mail（SMTP/IMAP 试连，API-10.01）。J13 起真实协议连接测试走这里；
+         spring-boot-starter-mail 由 Boot BOM 管理版本，带 angus-mail 运行时。 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-mail</artifactId>
+    </dependency>
+
     <!-- 运维：Actuator 健康探针 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
