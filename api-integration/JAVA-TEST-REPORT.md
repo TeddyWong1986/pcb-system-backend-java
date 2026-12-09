@@ -839,7 +839,7 @@ Vue（新增 12 例，总数 445 → 457）：
 | 样例事件可审计 | ✅ | `EventCodec` 样例封套/载荷 JSON 双向编解码一致；载荷哈希 SHA-256(键序规范化 JSON) 可复算；outbox 行含 event_type/schema_version/payload/business_key/trace_id 可审计 |
 | 重放流程可审计 | ✅ | Outbox PENDING→租约抢占→发布→CAS PUBLISHED 全链路 SQL 与状态迁移在 `CrawlJobFoundationTest` 逐步断言（dispatchOnce/tickOnce/awaitUntil） |
 | SQL 幂等约束可审计 | ✅ | V6/V7 迁移唯一键（uk_outbox_topic_business_key、uk_crawl_tasks_business_key、uk_crawl_task_results_attempt）在 `FlywayMigrationPostgresTest` 断言存在；重复结果回执触发唯一键冲突被业务层捕获为幂等 |
-| 积压指标可审计 | ✅（基础） | outbox_events 按 status 分组计数即积压指标（PENDING/FAILED 可直接 SQL 审计）；metrics 端点暴露待 J10 接入 |
+| 积压指标可审计 | ✅ | `MessagingBacklogMetrics` 注册 7 个 Micrometer gauge：`pcb.messaging.outbox.pending/failed/dead_letter`、`pcb.messaging.inbox.failed/dead_letter`、`pcb.messaging.dead_letter.count`（24h）、`pcb.leadgen.pending`；Actuator/Prometheus 抓取即得当前积压，与 `MessagingHealthIndicator` 口径一致 |
 
 ### 验证命令（J00 完成标准）
 
@@ -860,7 +860,6 @@ Vue（新增 12 例，总数 445 → 457）：
 
 ### 遗留
 
-- 积压指标 Micrometer 暴露（outbox PENDING 计数）待 J10 接入 metrics。
 - 真实供应商抓取适配器与真实数据接入属 M2（API-07 后续）。
 - `app.messaging.outbox.pollInterval` / `app.messaging.job.pollInterval` 生产值待运维确认（测试中放大至 3600s 防轮询干扰）。
 
