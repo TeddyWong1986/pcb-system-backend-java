@@ -863,3 +863,62 @@ Vue（新增 12 例，总数 445 → 457）：
 - 真实供应商抓取适配器与真实数据接入属 M2（API-07 后续）。
 - `app.messaging.outbox.pollInterval` / `app.messaging.job.pollInterval` 生产值待运维确认（测试中放大至 3600s 防轮询干扰）。
 
+
+## J10 Owner 设置、凭据保护与数据导出（API-17.01～17.02）（2026-12-09）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16（Testcontainers `TestPostgres` 动态建库 `pcb_j10_*`） |
+| Spring Boot | 3.5.16（Boot 3.x，Spring MVC Servlet 栈） |
+
+### 交付物
+
+- 迁移：`V8__owner_settings_and_credential_vault.sql`（`owner_settings`：单行版本化文档，general/followup/ai 三节 JSONB + version 乐观锁 + updated_by；`credential_vault`：按 `(owner_id, scope, reference_key)` 至多一条当前密文，ciphertext/key_version/masked_hint/rotated_at，密文只允许出现在这一张表，任何设置查询/导出 SQL 都不可能 JOIN 出密钥）。
+- 设置模块（API-17.01）：`SettingsService`（按节合并保存、乐观并发、凭据轮换只 UPDATE 凭据行、响应/日志/导出均不含明文凭据、设置保存写审计事件）、`SettingsController`（GET/PUT 设置、凭据脱敏读取、轮换、审计、能力状态）、设置路径 Owner 专属安全配置、`OwnerCapabilityService`（能力状态）。
+- 导出模块（API-17.02）：`ExportDatasetRegistry`（companies/contacts 列白名单 + 可筛选列）、`ExportMapper`（游标分批 keyset 读取，`AS "companyName"` 带引号别名防 PG 小写折叠丢列）、`ExportService`（分批循环、筛选白名单、CSV 流式写出）、`ExportCsvWriter`（UTF-8 BOM 按字节写、CRLF、公式注入前缀撇号防护）、`ExportController`（JSON 导出 + CSV 下载 `Content-Disposition: attachment`）。
+
+### 完成标准逐条结果
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| 响应/日志/导出均不含测试明文凭据 | ✅ | `SettingsEndpointIntegrationTest`：凭据写入后 GET 设置响应只含 masked hint（`maskedHint`/`keyVersion`），全文断言不含明文与 apiKey/secret 字样；`ExportEndpointIntegrationTest.companiesExportIsWhitelistedAndIsolatedPerOwner`：导出列白名单 15 列无凭据列，响应全文 `doesNotContain("apiKey")` |
+| 跨 Owner 正确拒绝 | ✅ | `settingsIsolatedPerOwner`：Owner B 读 Owner A 的设置得到空文档（各自独立）；`companiesExportIsIsolatedPerOwner`/`contactsExportIsIsolatedPerOwner`：Owner B 只导出自己的行 |
+| 凭据加密与轮换 | ✅ | `credentialRotationDoesNotLeakPlaintextAndAudits`：轮换后旧密文不可读（旧 key_version 密文仍存但读取走新版本）、审计事件只记 reference_key 与 key_version、响应只含脱敏提示 |
+| 乐观并发 | ✅ | `staleVersionEditIsRejectedWith409`：旧 version PUT 返回 409 + `STALE_VERSION` + currentVersion |
+| 列白名单 | ✅ | 导出 columns 固定 15 列（id/companyName/domain/countryCode/leadStatus/leadGrade/source/sourceLabel/email/region/revenuePeriod/revenueSource/completeness/archivedAt/createdAt），行数据列集合与白名单一致（`containsExactlyElementsOf`） |
+| 分批读取 | ✅ | `app.settings.export-batch-size=2`，3 行公司数据走 2 批 keyset 读取（日志 `rows=3/3 batchSize=2`，分批 while 循环 afterId 游标推进） |
+| CSV UTF-8 BOM | ✅ | `csvDownloadHasBomAttachmentAndFormulaGuard`：正文以 `EF BB BF` 开头（`charAt(0)=='\uFEFF'`）、Content-Type `text/csv;charset=UTF-8`、Content-Disposition `attachment; filename=pcb-companies-*.csv` |
+| 公式防护 | ✅ | 公司名 `=cmd|calc!A1` 导出为 `"'=cmd|calc!A1"`（前缀撇号，退化成文本） |
+| 筛选语义保持 | ✅ | `leadStatusFilterKeepsColumnCountAndNarrowsRows`：`?leadStatus=CONTACTED` 只出 1 行、列数不变 15；无筛选=全量 |
+| 未认证拒绝 | ✅ | `unauthenticatedExportIsRejected`：401 封套 |
+| 未知数据集 | ✅ | `unknownDatasetIsRejectedWith400`：400 + `MALFORMED_REQUEST` |
+
+### 验证命令（J00 完成标准）
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `java -version` | `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'; java -version` | `openjdk 21.0.13.1 2026-11-17 LTS`（Temurin-21.0.13.1+2） | 机器默认 java 17.0.4.1，需 JAVA_HOME 注入 |
+| `.\mvnw.cmd -v` | 同上 JAVA_HOME | `Apache Maven 3.9.9` / `Java version: 21.0.13.1` | 退出 0 |
+| `.\mvnw.cmd -B dependency:tree` | 同上 | 依赖树完整输出 | **退出 0** |
+| `.\mvnw.cmd -B verify` | 动态 PostgreSQL 库（`pcb_j10_*`） | **BUILD SUCCESS，194/194 用例通过** | **退出 0**；J10 新增 16 例：`SettingsEndpointIntegrationTest` 9、`ExportEndpointIntegrationTest` 7、`FlywayMigrationPostgresTest` V8 断言（hasSize 7→8） |
+| 骨架 profile 启动 + Actuator | `--spring.profiles.active=local` + `java -jar target\pcb-lead-intelligence.jar` | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"],"components":{"diskSpace":"UP","livenessState":"UP","ping":"UP","readinessState":"UP","ssl":{"validChains":[],"invalidChains":[]}}}` | health UP |
+
+### 首跑失败与复跑
+
+| 轮次 | 结果 | 根因 | 修复 |
+|---|---|---|---|
+| 第一轮 | 7 例 2 失败：`companiesExportIsWhitelistedAndIsolatedPerOwner`（columns 白名单断言）、`csvDownloadHasBomAttachmentAndFormulaGuard`（BOM 断言） | ① controller 返回裸 DTO 未包 `ApiResponse.success`，registry 返回数组而非 `{datasets:[...]}`；② `ExportResult` 缺 columns 字段且全局 `default-property-inclusion: non_null` 省略 null | controller 包 `ApiResponse<List<...>>`/`ApiResponse<ExportResult>`；`ExportResult` 加 columns 字段并 `@JsonInclude(ALWAYS)` |
+| 第二轮 | 仍 1 失败：`companiesExportIsWhitelistedAndIsolatedPerOwner` 行数据列集合断言 | `ExportMapper` SQL 别名未加引号，PostgreSQL 折叠成小写（`companyName` 返回键变 `companyname`），6 列静默丢失 | 4 处别名改 `AS "companyName"` 带引号 |
+| 第三轮 | 仍 1 失败：`csvDownloadHasBomAttachmentAndFormulaGuard` | ① CSV BOM `out.write('\uFEFF')` 只写低 8 位 0xFF（非 EF BB BF）；② 公式防护正则 `String.matches` 全串匹配 `"^[=+\-@\t\r]"` 永不命中；③ MockMvc 捕获 StreamingResponseBody 正文须 `asyncDispatch` 一次 | BOM 改按字节写；正则改 `"^[=+\-@\t\r].*"`；测试加 `asyncStarted` + `asyncDispatch` |
+| 第四轮 | **194/194 BUILD SUCCESS** | — | — |
+
+### 遗留
+
+- 真实供应商适配器（API-09/12）与真实数据接入属 M2。
+- 导出 CSV 的真实 Chrome 下载验证待 J12 联调（本任务以 MockMvc 端到端断言 BOM/附件名/内容/公式防护）。
+- `app.settings.export-batch-size` 生产默认值待运维确认（测试中放大为 2 以验证分批）。

@@ -99,11 +99,17 @@ class FlywayMigrationPostgresTest {
         assertThat(history).anyMatch(entry -> entry.startsWith("6\t") && entry.contains("outbox inbox and jobs"));
         // V7（J09）：结果回执审计表（幂等约束）。
         assertThat(history).anyMatch(entry -> entry.startsWith("7\t") && entry.contains("crawl task results"));
+        // V8（J10）：Owner 设置与凭据库（密文只存 credential_vault，绝不进设置/导出）。
+        assertThat(tableExists("owner_settings")).isTrue();
+        assertThat(tableExists("credential_vault")).isTrue();
+        assertThat(columnExists("owner_settings", "version")).isTrue();
+        assertThat(columnExists("credential_vault", "ciphertext")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("8\t") && entry.contains("owner settings and credential vault"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(7);
+        assertThat(migrationHistory()).hasSize(8);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------
