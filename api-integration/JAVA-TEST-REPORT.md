@@ -759,3 +759,50 @@ Vue（新增 12 例，总数 445 → 457）：
 2. `contactability` 的抑制分支目前只按 `email_status ∈ {BOUNCED, UNSUBSCRIBED}` 与公司 `DO_NOT_CONTACT` 判定；真实抑制名单表待 API-12（J14）落地后接入。
 3. `GET /contacts/{id}` 的 `history` 字段（契约 ContactDetailEnvelope 未列）未实现，跟进任务历史待 API-13（J16）。
 4. 本机无 Docker，Testcontainers 容器路径未实跑；复跑必须带 `-Dpcb.test.postgres.url` / `-Dpcb.test.postgres.user`。
+
+---
+
+## J08 真实联调：Vue ↔ 真实后端（API-06.04、API-07）（2026-12-08）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java`（后端）/ `E:\pcb-system\front-vue`（前端 E2E） |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入；机器默认 `java` 为 17.0.4.1，会被 `maven-enforcer-plugin` 拦截） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16.10，`127.0.0.1:5433`，库 `pcb_e2e`（真实联调）/ `pcb_j03_verify`（verify） |
+| Redis | 5.0.14.1（本机） |
+| 入口 | Nginx 1.27.4 HTTPS `:9443`（自签证书）反代 `:18080` → 后端 `:8080` |
+| 浏览器 | 系统 Chrome（Playwright `playwright.real.config.ts`） |
+| 真实数据 | Owner `e2e-owner@example.com`（`--init-owner` 创建，密码仅经环境变量，未落库明文） |
+
+### 真实联调发现并修复的问题
+
+1. **`companies.products` 类型不一致（V5 迁移）**：V1 将 `products` 定义为 JSONB，而 API DTO、实体、MyBatis 映射与 Vue 表单均按普通字符串（逗号分隔产品列表）处理；非 NULL 写入时 PostgreSQL 报「字段 products 的类型为 jsonb，但表达式的类型为 character varying」(500)。NULL 写入不受影响，故单测/集成测试未暴露，真实浏览器建公司（带产品文本）才触发。修复：`V5__products_column_text.sql` 统一为 TEXT。
+2. **`FlywayMigrationPostgresTest` 断言过期**：迁移历史断言 `hasSize(4)` 未含 V5，改为 `hasSize(5)` 并补 V5 断言（`5	products column text`）。
+
+### 验证命令（J00 完成标准）
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `java -version` | `$env:JAVA_HOME='E:\AICache\jdk\jdk-21.0.13.1+2'; java -version` | `openjdk 21.0.13.1 2026-11-17 LTS`（Temurin-21.0.13.1+2） | 机器默认 java 17.0.4.1，需 JAVA_HOME 注入 |
+| `.\mvnw.cmd -v` | 同上 JAVA_HOME | `Apache Maven 3.9.9` / `Java version: 21.0.13.1, vendor: Eclipse Adoptium` | 退出 0 |
+| `.\mvnw.cmd -B dependency:tree` | 同上 | 依赖树完整输出 | **退出 0**（9.3 s） |
+| `.\mvnw.cmd -B verify` | `PCB_TEST_POSTGRES_URL=jdbc:postgresql://127.0.0.1:5433/pcb_j03_verify` 等（Testcontainers 无 Docker 时回退外部 PG） | **BUILD SUCCESS，169/169 用例通过** | **退出 0**（02:35 min）；含 `FlywayMigrationPostgresTest` 16 例（干净库迁移 V1–V5、二次 migrate 0 条、唯一/外键/状态约束） |
+| 骨架 profile 启动 + Actuator | `--spring.profiles.active=local` + 真实 PG/Redis | `GET /actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"]}` | health UP；`/health/liveness`、`/health/readiness` 属 readiness 组 |
+
+### 真实浏览器 E2E（Playwright，系统 Chrome，真实后端）
+
+| 用例 | 结果 | 证据 |
+|---|---|---|
+| `m1-real.spec.ts` 登录→Dashboard 计数+X-Request-Id→UI 建公司→建联系人→刷新会话→深链接 | 通过 | 公司行出现、联系人 `contactability` 推导、refresh cookie 恢复、深链接落守卫 |
+| `restart-persistence.spec.ts` 建公司→杀 8080 进程→同环境变量重启→轮询 health UP→reload 公司仍在 | 通过 | 数据在业务库而非内存；重启日志 `E:\AICache\app-j08-restart.log` |
+| `contract-sql-check.spec.ts` 接口/SQL 对账 | 通过 | 列表 `total` = `SELECT COUNT(*) FROM companies WHERE archived_at IS NULL`；Dashboard `totalCompanies` = SQL COUNT；未认证 401 封套 `code=401` + `details.errorKey` |
+| 合计 | **4/4 通过** | 真实 API 场景，请求 ID 与数据库证据关联 |
+
+### 遗留
+
+- 机器默认 `java` 为 17，所有构建须 `JAVA_HOME` 注入 21（已记入 PROGRESS）。
+- 本机无 Docker 运行时，`docker compose up` 实跑仍待有容器环境（J04 已注明）。
+- trade/email 时间线事件待 API-09/12；suppression 真表待 API-12；联系人时间线 history 待 API-13。

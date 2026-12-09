@@ -103,6 +103,10 @@ mybatis-plus:
 
 app:
   role: ${APP_ROLE:api}
+  # Dashboard 窗口锚定时区：M1 的 Owner 表没有时区列（D-M1-06 只冻结时刻格式），
+  # 因此用部署配置指定 Owner 时区（IANA 名），默认 UTC。可用 DASHBOARD_OWNER_TIME_ZONE 覆盖。
+  dashboard:
+    owner-time-zone: ${DASHBOARD_OWNER_TIME_ZONE:UTC}
   # 认证默认值对齐 api-integration/API-CONTRACT.md §2 与 M1-CONTRACT-FREEZE.md D-M1-27。
   # 所有值都可以用环境变量覆盖：生产部署不应要求改打包进 jar 的配置文件。
   auth:

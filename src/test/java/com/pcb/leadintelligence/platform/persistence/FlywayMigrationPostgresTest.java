@@ -81,11 +81,13 @@ class FlywayMigrationPostgresTest {
         assertThat(history).anyMatch(entry -> entry.startsWith("2\t") && entry.contains("owner accounts and sessions"));
         assertThat(history).anyMatch(entry -> entry.startsWith("3\t") && entry.contains("crm tables"));
         assertThat(history).anyMatch(entry -> entry.startsWith("4\t") && entry.contains("contact crm tables"));
+        // V5（J08 联调）：products 列类型修正。
+        assertThat(history).anyMatch(entry -> entry.startsWith("5\t") && entry.contains("products column text"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(4);
+        assertThat(migrationHistory()).hasSize(5);
     }
 
     @Test

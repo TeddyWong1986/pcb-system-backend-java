@@ -108,7 +108,7 @@ public class CompanyWriteService {
     }
 
     private Company copyOf(Company source) {
-        // products JSONB 由 company_sources 等关联维护，不在本入口更新。
+        // products 为普通文本列（逗号分隔），由 company_sources 等关联维护，不在本入口更新。
         Company copy = new Company();
         copy.setId(source.getId());
         copy.setOwnerId(source.getOwnerId());
