@@ -7,11 +7,12 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.OffsetDateTime;
 
 /**
- * {@code import_batches} 持久化实体（J11，POST /imports 的落点）。
+ * {@code import_batches} 持久化实体（J11 受理 + J12 批次账本）。
  *
  * <p>批次是「一批原始记录推进 CRM」的账本：{@code total} 是受理时的计划数，
- * {@code imported} 由单条导入（{@code POST /raw-data/{rawId}/import}）累计回写，
- * 批次页因此能查回逐行结果（契约 §3 数据中心「结果能从批次页查回」）。
+ * {@code imported} 由单条导入（{@code POST /raw-data/{rawId}/import}）累计回写；
+ * J12 增加 created/linked/review/skipped/failed 逐行结果汇总与 status/ruleVersion
+ * （批次页因此能查回逐行结果，契约 §3 数据中心「结果能从批次页查回」）。
  */
 @TableName("import_batches")
 public class ImportBatch {
@@ -30,6 +31,22 @@ public class ImportBatch {
     private Integer imported;
 
     private OffsetDateTime createdAt;
+
+    // ---- J12 批次账本扩展：逐行结果汇总（import_batch_rows 聚合） ----
+
+    private Integer created;
+
+    private Integer linked;
+
+    private Integer review;
+
+    private Integer skipped;
+
+    private Integer failed;
+
+    private String status;
+
+    private String ruleVersion;
 
     public Long getId() {
         return id;
@@ -85,5 +102,61 @@ public class ImportBatch {
 
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public Integer getCreated() {
+        return created;
+    }
+
+    public void setCreated(Integer created) {
+        this.created = created;
+    }
+
+    public Integer getLinked() {
+        return linked;
+    }
+
+    public void setLinked(Integer linked) {
+        this.linked = linked;
+    }
+
+    public Integer getReview() {
+        return review;
+    }
+
+    public void setReview(Integer review) {
+        this.review = review;
+    }
+
+    public Integer getSkipped() {
+        return skipped;
+    }
+
+    public void setSkipped(Integer skipped) {
+        this.skipped = skipped;
+    }
+
+    public Integer getFailed() {
+        return failed;
+    }
+
+    public void setFailed(Integer failed) {
+        this.failed = failed;
+    }
+
+    public String getStatus() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public String getRuleVersion() {
+        return ruleVersion;
+    }
+
+    public void setRuleVersion(String ruleVersion) {
+        this.ruleVersion = ruleVersion;
     }
 }

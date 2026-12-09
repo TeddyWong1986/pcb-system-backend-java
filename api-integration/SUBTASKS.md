@@ -78,10 +78,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-08.01 | 实现 Raw、标准化映射、更正/审核版本和来源追踪 | Q-16 | 待开始 |
-| API-08.02 | 实现批次、CSV 预检、分行执行和失败明细 | Q-11、Q-15 | 待开始 |
-| API-08.03 | 实现疑似重复人工处置、合并确认和归属/历史审计 | Q-09、Q-16 | 待开始 |
-| API-08.04 | 统一搜索/数据中心重叠契约，验证导入到 CRM 的两套入口 | Q-01、Q-12、Q-16 | 待开始 |
+| API-08.01 | 实现 Raw、标准化映射、更正/审核版本和来源追踪 | Q-16 | 后端已完成（J12）：`raw_data` + `normalized_versions` + 来源回溯；Vue 数据中心回归待前端任务 |
+| API-08.02 | 实现批次、CSV 预检、分行执行和失败明细 | Q-11、Q-15 | 后端已完成（J12）：`import_batches` + `import_batch_rows`（STORED/SKIPPED/FAILED + rejected_reason）+ `ImportPipelineService` |
+| API-08.03 | 实现疑似重复人工处置、合并确认和归属/历史审计 | Q-09、Q-16 | 后端已完成（J12）：`duplicate_review_cases` + `duplicate_decisions` + MERGE_B 归档/merged_into + 审计事件 |
+| API-08.04 | 统一搜索/数据中心重叠契约，验证导入到 CRM 的两套入口 | Q-01、Q-12、Q-16 | 进行中（J12 后端契约统一；Vue 两套入口回归待前端任务） |
 
 ## API-09 海关交易
 

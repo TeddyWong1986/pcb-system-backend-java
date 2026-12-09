@@ -6,6 +6,7 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -94,4 +95,15 @@ public interface RawRecordMapper extends BaseMapper<RawRecord> {
     long countByTaskAndStatus(@Param("ownerId") long ownerId,
                               @Param("taskId") long taskId,
                               @Param("status") String status);
+
+    /** J12：导入推进后回写 processing_status / company_id（原始记录保持可追溯）。 */
+    @Update("""
+            UPDATE raw_data
+               SET processing_status = #{processingStatus}, company_id = #{companyId}
+             WHERE id = #{id} AND owner_id = #{ownerId}
+            """)
+    int updateCompanyId(@Param("id") long id,
+                        @Param("ownerId") long ownerId,
+                        @Param("processingStatus") String processingStatus,
+                        @Param("companyId") Long companyId);
 }

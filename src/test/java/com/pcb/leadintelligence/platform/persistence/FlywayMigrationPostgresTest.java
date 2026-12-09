@@ -111,11 +111,19 @@ class FlywayMigrationPostgresTest {
         assertThat(tableExists("crawl_task_logs")).isTrue();
         assertThat(columnExists("raw_data", "company_id")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("9\t") && entry.contains("raw data"));
+        // V10（J12）：数据中心清洗与去重表。
+        assertThat(tableExists("normalized_versions")).isTrue();
+        assertThat(tableExists("duplicate_review_cases")).isTrue();
+        assertThat(tableExists("duplicate_decisions")).isTrue();
+        assertThat(tableExists("import_batch_rows")).isTrue();
+        assertThat(columnExists("raw_data", "rejected_reason")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("10\t")
+                && entry.contains("datacenter cleaning dedupe"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(9);
+        assertThat(migrationHistory()).hasSize(10);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

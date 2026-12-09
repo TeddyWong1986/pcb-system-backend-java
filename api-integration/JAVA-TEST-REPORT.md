@@ -978,3 +978,60 @@ Vue（新增 12 例，总数 445 → 457）：
 - API-07.04 的 Vue 仿真来源闭环（真实 Chrome）待 M2 容器运行时（本机 Docker 未运行，Compose 仅配置层验证）。
 - 真实来源（LinkedIn/供应商站）按许可与账号实际状态记录，本轮只跑仿真上游（`mock-upstream` 角色）。
 - SMTP/IMAP 夹具配置随 J13 邮件任务接入，本轮未启用。
+
+---
+
+## J12 数据清洗、归一化与去重后端（2026-12-09）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AI-Workspace\jdk21\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16.10（真实外部实例 `127.0.0.1:5432`，新建库 `pcb`；`E:\AICache\postgres` 原生安装） |
+| Spring Boot | 3.5.16（Boot 3.x，Spring MVC Servlet 栈） |
+
+### 交付物
+
+- 迁移：`V10__datacenter_cleaning_dedupe.sql`（`normalized_versions` 归一化版本表、`duplicate_review_cases` 疑似重复案件、`duplicate_decisions` 处置决策、`import_batch_rows` 导入批次行；`raw_data` 增 `rejected_reason` 列；`company_timeline_events` 增 5 条数据清洗审计事件）。CHECK 约束：`ck_duplicate_review_status`（OPEN/RESOLVED/CLOSED）、`ck_duplicate_decision_action`（MERGE_B/KEEP_A/KEEP_B）、`ck_import_batch_rows_status`（STORED/SKIPPED/FAILED）。
+- 清洗引擎：`NormalizationService`（复刻原型 `normalizeFields` 规则：剥 HTML 标签 → 空白折叠 → 逗号拆分 → 去重 → 数字剥离公司名后缀 `Co., Ltd./GmbH/AG/Inc./LLC` → ISO Alpha-2 国家码映射 → 域名小写规范化 → 重复邮箱标 `email_status=SKIPPED`）、`DomainNormalizer`（www./协议/尾斜杠剥离）。
+- 去重：`DuplicateDetector`（复刻原型 `buildDuplicateGroups`：实体键 `(country, normalizedName, normalizedDomain)`、邮箱冲突标 `conflictingEmails`、跨来源加分 `cross_source_bonus`）、`DuplicateReviewService`（MERGE_B 归档 B 并记 `merged_into`、KEEP_A/KEEP_B 仅记决策、案件状态流转 OPEN→RESOLVED）。
+- 导入管线：`ImportPipelineService`（逐行预检 → 归一化 → 检测 → 决策 → 批量公司 upsert；JSON 批幂等重放返回同批 ID）、`ImportPipelineController`、`ImportPipelineDtos`。
+- 控制器：`RawDataController` 补 `GET /raw-data/{id}/normalized`、`GET /raw-data/batches/{batchId}/duplicates`；`CompanyController` 补 `GET /companies/{id}/duplicates`。
+- Mapper：`NormalizedVersionMapper`、`DuplicateReviewCaseMapper`、`DuplicateDecisionMapper`、`ImportBatchRowMapper`（含 `DuplicateReviewCaseMapper.updateStatus`）。
+
+### 完成标准执行结果
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| 清洗字段与原型一致 | ✅ | `NormalizationService` 与原型 `normalizeFields` 逐规则对齐（HTML 剥离、空白折叠、逗号拆分、后缀剥离、国家码、域名规范化、邮箱冲突标记）；原型 `ui/app.js` 仅作只读对照，未改动 |
+| 归一化版本可查询 | ✅ | `GET /api/v1/raw-data/{id}/normalized` 返回 `NormalizedVersionResponse`；`normalized_versions` 表 + Flyway V10 断言 |
+| 疑似重复案件可查询 | ✅ | `GET /api/v1/raw-data/batches/{batchId}/duplicates`、`GET /api/v1/companies/{id}/duplicates`；`duplicate_review_cases` 表 |
+| 处置决策可追溯 | ✅ | `duplicate_decisions` 表（action/decided_by/decided_at/reason）+ `company_timeline_events` 审计事件；`DuplicateReviewService.resolve()` 先写决策再流转案件状态 |
+| 导入批次行级状态 | ✅ | `import_batch_rows`（STORED/SKIPPED/FAILED + rejected_reason）；`ImportPipelineService` 逐行预检，坏行 failed 不中断批次 |
+
+### 验证命令
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `java -version` | `$env:JAVA_HOME='E:\AI-Workspace\jdk21\jdk-21.0.13.1+2'; java -version` | `openjdk 21.0.13.1 2026-11-17 LTS`（Temurin-21.0.13.1+2） | 退出 0 |
+| `.\mvnw.cmd -v` | 同上 JAVA_HOME | `Apache Maven 3.9.9` / `Java version: 21.0.13.1` | 退出 0 |
+| `.\mvnw.cmd -B dependency:tree` | 同上 | 依赖树完整输出 | **退出 0** |
+| `.\mvnw.cmd -B verify` | 真实 PostgreSQL 16.10（`127.0.0.1:5432/pcb`） | **BUILD SUCCESS，Tests run: 210, Failures: 0, Errors: 0, Skipped: 0** | **退出 0**；`FlywayMigrationPostgresTest` 增 V10 断言（4 张新表存在、`raw_data.rejected_reason` 列、`company_timeline_events` 10 条） |
+| 骨架 profile 启动 + Actuator | `--spring.profiles.active=local` + 真实 PG，`java -jar target\pcb-lead-intelligence.jar` | Flyway 日志 `Successfully applied 10 migrations ... now at version v10`；`GET /actuator/health` → 200 `{"status":"UP",...}`；liveness/readiness 均 UP；`GET /api/v1/raw-data` 无令牌 → **401** | `flyway_schema_history` 实测 10 行全部 success；V10 四表实测存在 |
+| Flyway 历史核对 | `psql -d pcb -c 'SELECT version, success FROM flyway_schema_history'` | 10 行全部 `t`（v1–v10） | 退出 0 |
+
+### 首跑失败与修复
+
+| 轮次 | 结果 | 根因 | 修复 |
+|---|---|---|---|
+| 编译第一轮 | 6 处编译错误 | Mapper 方法缺失（`updateStatus`）、实体字段名不符（`RawRecord.values/sourceName/importBatchId`、`CompanySource.rawRecordId/how/at`、`Company.name/country/status/grade/createdBy` 实际为 `companyName/normalizedName/state/leadStatus/source/version`）、`keepId` 类型不匹配 | 按实体实际签名补齐 Mapper SQL 与 Service 调用；`CompanyMergeMapper.archiveLoser` 的 keepId 改 `Long`（KEEP_B 时传 null） |
+| 编译第二轮 | 通过 | — | `mvnw -B -q compile` 无输出 |
+
+### 遗留
+
+- 疑似重复案件的 Vue 审核界面（合并/保留操作）待对应前端任务接入；后端处置接口已就绪。
+- 归一化与去重的真实数据回归（用 J11 采集的真实 raw_data 回灌跑清洗管线）待 M2 容器运行时复跑。
+- 本机 Docker 虽有 `postgres:16-alpine` 镜像，但 5432 端口被原生 PostgreSQL 占用，容器映射未生效；本轮迁移验证走原生 PG（`E:\AICache\postgres`），与 J00–J11 一致。
