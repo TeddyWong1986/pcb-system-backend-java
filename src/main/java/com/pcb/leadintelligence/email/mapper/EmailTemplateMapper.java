@@ -61,7 +61,7 @@ public interface EmailTemplateMapper extends BaseMapper<EmailTemplate> {
     @Select("""
             SELECT * FROM email_templates
              WHERE owner_id = #{ownerId}
-               AND (#{category} IS NULL OR category = #{category})
+               AND (CAST(#{category} AS varchar) IS NULL OR category = CAST(#{category} AS varchar))
              ORDER BY created_at DESC
              LIMIT #{limit} OFFSET #{offset}
             """)
@@ -73,7 +73,7 @@ public interface EmailTemplateMapper extends BaseMapper<EmailTemplate> {
     @Select("""
             SELECT COUNT(*) FROM email_templates
              WHERE owner_id = #{ownerId}
-               AND (#{category} IS NULL OR category = #{category})
+               AND (CAST(#{category} AS varchar) IS NULL OR category = CAST(#{category} AS varchar))
             """)
     long count(@Param("ownerId") long ownerId, @Param("category") String category);
 

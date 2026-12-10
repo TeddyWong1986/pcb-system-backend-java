@@ -287,8 +287,10 @@ class EmailFlowEndpointIntegrationTest {
                 """.formatted(templateId, companyId, contactId));
         assertThat(statusOf(preview)).isEqualTo(201);
         JsonNode previewData = json(preview).path("data");
-        assertThat(previewData.path("subject").asText()).isEqualTo("Hi 联系人 " + contactId);
+        // 渲染取值来自库内真实数据（与受理/发信同一口径），不再是占位串。
+        assertThat(previewData.path("subject").asText()).isEqualTo("Hi Test Contact");
         assertThat(previewData.path("body").asText()).contains("HDI Board");
+        assertThat(previewData.path("body").asText()).contains("Test Company");
         assertThat(previewData.path("missing").size()).isEqualTo(1);
         assertThat(previewData.path("missing").get(0).asText()).isEqualTo("productPrice");
         assertThat(previewData.path("expiresAt")).isNotNull();
@@ -617,5 +619,186 @@ class EmailFlowEndpointIntegrationTest {
         account.setCreatedAt(OffsetDateTime.now(ZoneOffset.UTC));
         account.setUpdatedAt(OffsetDateTime.now(ZoneOffset.UTC));
         accountMapper.insert(account);
+    }
+
+    // ---------------------------------------------------------------------
+    // J15：抑制名单端点（/suppressions）——F5 拦截证据
+    // ---------------------------------------------------------------------
+
+    @Test
+    void suppressionCreateListAndRemoveRoundTrip() throws Exception {
+        String token = login(OWNER_A_EMAIL);
+        long ownerId = ownerIdOf(OWNER_A_EMAIL);
+        long companyId = seedCompanyForSuppression(ownerId);
+        long contactId = seedContact(ownerId, companyId, IdWorker.getId());
+
+        // 创建：地址级 INVALID 抑制（INVALID 会同步联系人状态）
+        MvcResult created = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"contact@example.invalid","reason":"INVALID","note":"test note"}
+                """);
+        assertThat(statusOf(created)).isEqualTo(200);
+        JsonNode item = json(created).path("data");
+        assertThat(item.path("type").asText()).isEqualTo("EMAIL");
+        assertThat(item.path("value").asText()).isEqualTo("contact@example.invalid");
+        assertThat(item.path("reason").asText()).isEqualTo("INVALID");
+        long suppressionId = item.path("id").asLong();
+
+        // 联系人状态同步为 INVALID（系统推导）
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT email_status FROM contacts WHERE id = ?", String.class, contactId))
+                .isEqualTo("INVALID");
+
+        // 列表 + stats
+        MvcResult listed = getJson(token, "/api/v1/suppressions?page=1&size=20");
+        assertThat(statusOf(listed)).isEqualTo(200);
+        JsonNode page = json(listed).path("data");
+        assertThat(page.path("total").asLong()).isEqualTo(1L);
+        assertThat(page.path("stats").path("invalid").asLong()).isEqualTo(1L);
+        assertThat(page.path("records").get(0).path("contacts").get(0).path("fullName").asText())
+                .isEqualTo("Test Contact");
+
+        // 预检：收件人被抑制 → suppression check block（F5：提交后执行前复查；预检返回 200 + blocking）
+        MvcResult precheck = postJson(token, "/api/v1/emails/precheck", """
+                {"accountId":null,"templateId":null,"subject":"s","body":"b",
+                 "companyId":%d,"contactId":"%d","to":"contact@example.invalid"}
+                """.formatted(companyId, contactId));
+        assertThat(statusOf(precheck)).isEqualTo(200);
+        JsonNode data = json(precheck).path("data");
+        boolean suppressed = false;
+        for (JsonNode check : data.path("checks")) {
+            if ("suppression".equals(check.path("key").asText())) {
+                suppressed = "block".equals(check.path("state").asText());
+            }
+        }
+        assertThat(suppressed).as("抑制命中必须 block").isTrue();
+
+        // 移除：无 evidence → 400
+        MvcResult badRemove = mockMvc.perform(delete("/api/v1/suppressions/" + suppressionId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .cookie(new jakarta.servlet.http.Cookie("pcb_csrf", CSRF_VALUE))
+                        .header("X-CSRF-Token", CSRF_VALUE)
+                        .content("{\"evidence\":\"short\"}"))
+                .andReturn();
+        assertThat(statusOf(badRemove)).isEqualTo(400);
+
+        // 移除：带 evidence → removed:true，联系人状态回落 UNVERIFIED
+        MvcResult removed = mockMvc.perform(delete("/api/v1/suppressions/" + suppressionId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .cookie(new jakarta.servlet.http.Cookie("pcb_csrf", CSRF_VALUE))
+                        .header("X-CSRF-Token", CSRF_VALUE)
+                        .content("{\"evidence\":\"verified with mailbox provider on 2026-12-10\"}"))
+                .andReturn();
+        assertThat(statusOf(removed)).isEqualTo(200);
+        assertThat(json(removed).path("data").path("removed").asBoolean()).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT email_status FROM contacts WHERE id = ?", String.class, contactId))
+                .isEqualTo("UNVERIFIED");
+
+        // 移除后预检不再 block
+        MvcResult recheck = postJson(token, "/api/v1/emails/precheck", """
+                {"accountId":null,"templateId":null,"subject":"s","body":"b",
+                 "companyId":%d,"contactId":"%d","to":"contact@example.invalid"}
+                """.formatted(companyId, contactId));
+        JsonNode data2 = json(recheck).path("data");
+        for (JsonNode check : data2.path("checks")) {
+            if ("suppression".equals(check.path("key").asText())) {
+                assertThat(check.path("state").asText()).isEqualTo("ok");
+            }
+        }
+    }
+
+    @Test
+    void suppressionRejectsInvalidPayloadsAndDuplicate() throws Exception {
+        String token = login(OWNER_A_EMAIL);
+
+        // BOUNCED 不允许人工创建
+        MvcResult bounced = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"x@example.invalid","reason":"BOUNCED"}
+                """);
+        assertThat(statusOf(bounced)).isEqualTo(400);
+
+        // UNSUBSCRIBED 必须附 ≥3 字符备注
+        MvcResult shortNote = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"y@example.invalid","reason":"UNSUBSCRIBED","note":"ab"}
+                """);
+        assertThat(statusOf(shortNote)).isEqualTo(400);
+
+        // 非法邮箱
+        MvcResult badEmail = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"not-an-email","reason":"MANUAL"}
+                """);
+        assertThat(statusOf(badEmail)).isEqualTo(400);
+
+        // 创建成功后重复 → 409
+        MvcResult first = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"z@example.invalid","reason":"MANUAL","note":"first"}
+                """);
+        assertThat(statusOf(first)).isEqualTo(200);
+        MvcResult dup = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"z@example.invalid","reason":"MANUAL","note":"again"}
+                """);
+        assertThat(statusOf(dup)).isEqualTo(409);
+
+        // UNSUBSCRIBED 移除必须 consentConfirmed
+        MvcResult unsub = postJson(token, "/api/v1/suppressions", """
+                {"type":"EMAIL","value":"u@example.invalid","reason":"UNSUBSCRIBED",
+                 "note":"customer asked to stop"}
+                """);
+        assertThat(statusOf(unsub)).isEqualTo(200);
+        long unsubId = json(unsub).path("data").path("id").asLong();
+        MvcResult noConsent = mockMvc.perform(delete("/api/v1/suppressions/" + unsubId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .cookie(new jakarta.servlet.http.Cookie("pcb_csrf", CSRF_VALUE))
+                        .header("X-CSRF-Token", CSRF_VALUE)
+                        .content("{\"evidence\":\"long enough evidence text here\"}"))
+                .andReturn();
+        assertThat(statusOf(noConsent)).isEqualTo(422);
+    }
+
+    @Test
+    void domainSuppressionBlocksEveryAddressAtThatDomain() throws Exception {
+        String token = login(OWNER_A_EMAIL);
+        long ownerId = ownerIdOf(OWNER_A_EMAIL);
+        long companyId = seedCompanyForSuppression(ownerId);
+
+        MvcResult created = postJson(token, "/api/v1/suppressions", """
+                {"type":"DOMAIN","value":"Example.Invalid","reason":"MANUAL","note":"spam domain"}
+                """);
+        assertThat(statusOf(created)).isEqualTo(200);
+        assertThat(json(created).path("data").path("value").asText())
+                .isEqualTo("example.invalid");
+
+        // 同域名任意地址：预检 block
+        MvcResult precheck = postJson(token, "/api/v1/emails/precheck", """
+                {"accountId":null,"templateId":null,"subject":"s","body":"b",
+                 "companyId":%d,"contactId":null,"to":"someone@example.invalid"}
+                """.formatted(companyId));
+        assertThat(statusOf(precheck)).isEqualTo(200);
+        JsonNode data = json(precheck).path("data");
+        for (JsonNode check : data.path("checks")) {
+            if ("suppression".equals(check.path("key").asText())) {
+                assertThat(check.path("state").asText()).isEqualTo("block");
+                assertThat(check.path("message").asText()).contains("MANUAL");
+            }
+        }
+
+        // 其他域名不受影响
+        MvcResult other = postJson(token, "/api/v1/emails/precheck", """
+                {"accountId":null,"templateId":null,"subject":"s","body":"b",
+                 "companyId":%d,"contactId":null,"to":"someone@example.com"}
+                """.formatted(companyId));
+        JsonNode data2 = json(other).path("data");
+        for (JsonNode check : data2.path("checks")) {
+            if ("suppression".equals(check.path("key").asText())) {
+                assertThat(check.path("state").asText()).isEqualTo("ok");
+            }
+        }
+    }
+
+    private long seedCompanyForSuppression(long ownerId) {
+        return seedCompany(ownerId, IdWorker.getId());
     }
 }

@@ -22,8 +22,8 @@ public final class EmailDtos {
     // 邮箱账号（API-10.02）
     // ---------------------------------------------------------------------
 
-    /** 账号视图（GET /email-accounts、保存结果）。永不包含口令。 */
-    public record EmailAccountView(long id, String accountName, String emailAddress,
+    /** 账号视图（GET /email-accounts、保存结果）。永不包含口令。id 为字符串（雪花 ID 超出 JS 安全整数）。 */
+    public record EmailAccountView(String id, String accountName, String emailAddress,
                                    String senderName, String authType,
                                    String smtpHost, int smtpPort, String smtpSecurity,
                                    String imapHost, Integer imapPort, String imapSecurity,
@@ -103,8 +103,8 @@ public final class EmailDtos {
     // 模板与版本（API-10.02）
     // ---------------------------------------------------------------------
 
-    /** 模板视图：variables 从正文提取；history 为版本账本。 */
-    public record EmailTemplateView(long id, String templateName, String category, String language,
+    /** 模板视图：variables 从正文提取；history 为版本账本。id 为字符串（雪花 ID 精度）。 */
+    public record EmailTemplateView(String id, String templateName, String category, String language,
                                     String subject, String body, List<String> variables,
                                     boolean enabled, int usageCount, int version,
                                     OffsetDateTime createdAt, OffsetDateTime updatedAt,
@@ -136,8 +136,8 @@ public final class EmailDtos {
                                               Boolean enabled) {
     }
 
-    /** 保存结果：版本号与本次变更字段（changed）。 */
-    public record TemplateSaveResult(long id, int version, List<String> changed,
+    /** 保存结果：版本号与本次变更字段（changed）。id 为字符串。 */
+    public record TemplateSaveResult(String id, int version, List<String> changed,
                                      boolean contentChanged) {
     }
 
@@ -166,8 +166,8 @@ public final class EmailDtos {
                                       String productName, String to) {
     }
 
-    /** 预览结果：missing 为未替换变量，unknown 为无法解析的引用。 */
-    public record EmailPreviewResult(long previewId, String fingerprint, String subject,
+    /** 预览结果：missing 为未替换变量，unknown 为无法解析的引用。previewId 为字符串。 */
+    public record EmailPreviewResult(String previewId, String fingerprint, String subject,
                                      String body, List<String> missing, List<String> unknown,
                                      Map<String, Object> context, String to,
                                      OffsetDateTime expiresAt) {
@@ -205,8 +205,8 @@ public final class EmailDtos {
                                   Long previewId) {
     }
 
-    /** 发送作业视图（列表/详情；checks 为预检快照，events 为审计事件）。 */
-    public record SendJobView(long id, Long campaignId, long accountId, long companyId,
+    /** 发送作业视图（列表/详情；checks 为预检快照，events 为审计事件）。id/campaignId 为字符串。 */
+    public record SendJobView(String id, String campaignId, long accountId, long companyId,
                               String contactId, String to, String subject, String body,
                               Long templateId, Integer templateVersion, boolean aiGenerated,
                               OffsetDateTime approvedAt, String approvedBy, String approvalNote,
@@ -219,7 +219,8 @@ public final class EmailDtos {
                               Map<String, Object> reconcile,
                               String companyName, String contactName, String accountEmail,
                               String campaignName, boolean replied, Long replyId,
-                              boolean bounced, OffsetDateTime sentAt) {
+                              boolean bounced, OffsetDateTime sentAt,
+                              String blockedReason) {
     }
 
     /** 作业审计事件。 */
@@ -240,4 +241,143 @@ public final class EmailDtos {
     /** 发送结果（POST /emails/send，202）：replayed=true 表示同幂等键重放。 */
     public record EmailSendResult(SendJobView job, boolean replayed) {
     }
+
+    // ---------------------------------------------------------------------
+    // J15：Campaign 批次（逐收件人审批）
+    // ---------------------------------------------------------------------
+
+    /** Campaign 保存请求（草稿创建/更新；approve=true 时受理并逐人审批）。 */
+    public record CampaignSaveRequest(Long id, @NotBlank String name, Long templateId,
+                                      Long accountId, List<CampaignTargetRef> targets,
+                                      OffsetDateTime scheduleAt, boolean approve) {
+    }
+
+    /** Campaign 收件人引用（companyId + 可选 contactId，contactId 为字符串兼容 CRM）。 */
+    public record CampaignTargetRef(long companyId, String contactId) {
+    }
+
+    /** Campaign 视图（列表/创建/更新响应；逐状态计数回填前端统计列）。id 为字符串。 */
+    public record CampaignView(String id, String name, int targetLeads, Long templateId,
+                               String templateName, Long accountId, String accountName,
+                               String accountEmail, int sentCount, int replyCount,
+                               double replyRate, String status, OffsetDateTime scheduledAt,
+                               OffsetDateTime createdAt, Integer accepted, Integer failed,
+                               Integer unknown, Integer blocked, Integer queued,
+                               Integer paused, Integer cancelled, Integer replies,
+                               OffsetDateTime startedAt, OffsetDateTime pausedAt,
+                               OffsetDateTime completedAt, OffsetDateTime approvedAt,
+                               Long approvedBy) {
+    }
+
+    /** Campaign 收件人视图（详情抽屉逐人状态；字段名对齐前端 CampaignTarget）。jobId 为字符串。 */
+    public record CampaignTargetView(long companyId, String companyName, String contactId,
+                                     String contactName, String email, String status,
+                                     String jobId, String reason) {
+    }
+
+    /**
+     * Campaign 动作结果（pause/resume/cancel 响应，对齐前端 CampaignActionResult = Campaign
+     * 全字段 + 本次动作计数）：前端拿到后直接用于 toast 与行内刷新，字段必须平铺。
+     *
+     * <p>{@code blocked} 与原型一致地承担双重语义：恢复动作里它是「本次重校验被拦截的收件人数」
+     * （前端 {@code resumedBlocked} toast 直接读它），其余动作回填 Campaign 的 BLOCKED 计数。
+     */
+    public record CampaignActionResult(String id, String name, int targetLeads, Long templateId,
+                                       String templateName, Long accountId, String accountName,
+                                       String accountEmail, int sentCount, int replyCount,
+                                       double replyRate, String status, OffsetDateTime scheduledAt,
+                                       OffsetDateTime createdAt, Integer accepted, Integer failed,
+                                       Integer unknown, Integer blocked, Integer queued,
+                                       Integer paused, Integer cancelled, Integer replies,
+                                       OffsetDateTime startedAt, OffsetDateTime pausedAt,
+                                       OffsetDateTime completedAt, OffsetDateTime approvedAt,
+                                       Long approvedBy, int pausedJobs, int requeued,
+                                       int cancelledJobs) {
+
+        /** pause/cancel 用：blocked 回填 Campaign 的 BLOCKED 计数。 */
+        public static CampaignActionResult of(CampaignView v, int pausedJobs, int requeued,
+                                              int cancelledJobs) {
+            return build(v, v.blocked(), pausedJobs, requeued, cancelledJobs);
+        }
+
+        /** resume 用：blocked 为本次重校验拦截数（前端 toast 依赖）。 */
+        public static CampaignActionResult ofResume(CampaignView v, int requeued, int blocked) {
+            return build(v, blocked, 0, requeued, 0);
+        }
+
+        private static CampaignActionResult build(CampaignView v, Integer blocked, int pausedJobs,
+                                                  int requeued, int cancelledJobs) {
+            return new CampaignActionResult(v.id(), v.name(), v.targetLeads(), v.templateId(),
+                    v.templateName(), v.accountId(), v.accountName(), v.accountEmail(),
+                    v.sentCount(), v.replyCount(), v.replyRate(), v.status(), v.scheduledAt(),
+                    v.createdAt(), v.accepted(), v.failed(), v.unknown(), blocked, v.queued(),
+                    v.paused(), v.cancelled(), v.replies(), v.startedAt(), v.pausedAt(),
+                    v.completedAt(), v.approvedAt(), v.approvedBy(),
+                    pausedJobs, requeued, cancelledJobs);
+        }
+    }
+
+    /** Campaign 详情（GET /email-campaigns/{id}）。 */
+    public record CampaignDetailView(CampaignView campaign,
+                                    List<CampaignTargetView> targets) {
+    }
+
+    /** Campaign 预检行（POST /email-campaigns/check）。 */
+    public record CampaignCheckRow(long companyId, String contactId, String companyName,
+                                   String email, boolean ok, List<String> blocks,
+                                   List<String> warnings, String subject, String body) {
+    }
+
+    /** 预检账号限额摘要（前端 check 结果卡）。 */
+    public record CampaignAccountLimit(String email, int limit, int sentToday,
+                                       int daysNeeded) {
+    }
+
+    /** Campaign 预检结果（逐人 rows + 汇总）。 */
+    public record CampaignCheckResult(List<CampaignCheckRow> rows, int sendable, int blocked,
+                                     int warnings, CampaignAccountLimit account) {
+    }
+
+    /** Campaign 状态计数（列表页 stats 卡）。 */
+    public record CampaignStats(long total, long draft, long scheduled, long running,
+                                long completed, long paused, long cancelled) {
+    }
+
+    /** Campaign 分页（GET /email-campaigns）。 */
+    public record CampaignsPage(List<CampaignView> records, long total, int page, int size,
+                                CampaignStats stats) {
+    }
+
+    // ---------- J15：抑制名单（/suppressions） ----------
+
+    /** 抑制创建请求（POST /suppressions）。 */
+    public record SuppressionCreateRequest(String type, String value, String reason,
+                                            String note, Long emailId) {
+    }
+
+    /** 抑制移除请求（DELETE /suppressions/{id}）。 */
+    public record SuppressionRemoveRequest(String evidence, Boolean consentConfirmed) {
+    }
+
+    /** 抑制行当前命中的联系人。 */
+    public record SuppressedContactView(String id, String fullName, long companyId) {
+    }
+
+    /** 抑制条目（GET /suppressions 行）。 */
+    public record SuppressionItem(String id, String type, String value, String reason,
+                                  String note, String source, String addedAt,
+                                  String removedAt, String removedBy,
+                                  List<SuppressedContactView> contacts) {
+    }
+
+    /** 抑制统计（stats 卡）。 */
+    public record SuppressionStats(long total, long unsubscribed, long bounced,
+                                   long invalid, long manual, long removed) {
+    }
+
+    /** 抑制分页（GET /suppressions）。 */
+    public record SuppressionsPage(List<SuppressionItem> records, long total, int page, int size,
+                                   SuppressionStats stats) {
+    }
+
 }

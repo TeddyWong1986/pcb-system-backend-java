@@ -276,7 +276,7 @@ public class EmailAccountService {
     /** 实体 → 视图（credentialHint 只回末 4 位；永不包含口令）。 */
     private EmailAccountView toView(EmailAccount account) {
         return new EmailAccountView(
-                account.getId(), account.getAccountName(), account.getEmailAddress(),
+                String.valueOf(account.getId()), account.getAccountName(), account.getEmailAddress(),
                 account.getSenderName(), account.getAuthType(),
                 account.getSmtpHost(), account.getSmtpPort(), account.getSmtpSecurity(),
                 account.getImapHost(), account.getImapPort(), account.getImapSecurity(),

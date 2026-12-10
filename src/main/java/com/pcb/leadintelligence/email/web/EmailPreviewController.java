@@ -34,7 +34,12 @@ public class EmailPreviewController {
         this.authenticatedOwner = authenticatedOwner;
     }
 
-    @PostMapping("/email-previews")
+    /**
+     * 契约路径 {@code /emails/preview}（API-CONTRACT.md 邮件受理、ENDPOINT-INVENTORY.md）与
+     * {@code /email-previews} 并存：前端 email.ts 按契约调用 /emails/preview，后端实现曾用
+     * /email-previews，两个路径都保留以免契约与实现分叉。
+     */
+    @PostMapping({"/email-previews", "/emails/preview"})
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "预览（渲染变量 + 冻结指纹，15 分钟有效）")
     public ApiResponse<EmailPreviewResult> preview(@Valid @RequestBody EmailPreviewRequest request) {

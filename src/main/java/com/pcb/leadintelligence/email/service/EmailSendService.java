@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 发送服务（J13，API-10.03）：人工批准 → 不可变审批快照 → 幂等受理 QUEUED 作业。
@@ -64,6 +65,9 @@ public class EmailSendService {
     private final EmailPreviewService previewService;
     private final EmailPrecheckService precheckService;
     private final OutboxWriter outboxWriter;
+    private final com.pcb.leadintelligence.platform.persistence.mapper.CompanyMapper companyMapper;
+    private final com.pcb.leadintelligence.crm.mapper.ContactMapper contactMapper;
+    private final com.pcb.leadintelligence.email.mapper.EmailCampaignMapper campaignMapper;
 
     public EmailSendService(EmailAccountMapper accountMapper,
                             EmailApprovalMapper approvalMapper,
@@ -71,7 +75,10 @@ public class EmailSendService {
                             EmailSendJobMapper sendJobMapper,
                             EmailPreviewService previewService,
                             EmailPrecheckService precheckService,
-                            OutboxWriter outboxWriter) {
+                            OutboxWriter outboxWriter,
+                            com.pcb.leadintelligence.platform.persistence.mapper.CompanyMapper companyMapper,
+                            com.pcb.leadintelligence.crm.mapper.ContactMapper contactMapper,
+                            com.pcb.leadintelligence.email.mapper.EmailCampaignMapper campaignMapper) {
         this.accountMapper = accountMapper;
         this.approvalMapper = approvalMapper;
         this.previewMapper = previewMapper;
@@ -79,6 +86,9 @@ public class EmailSendService {
         this.previewService = previewService;
         this.precheckService = precheckService;
         this.outboxWriter = outboxWriter;
+        this.companyMapper = companyMapper;
+        this.contactMapper = contactMapper;
+        this.campaignMapper = campaignMapper;
     }
 
     /**
@@ -155,8 +165,17 @@ public class EmailSendService {
                     com.pcb.leadintelligence.platform.web.ErrorDetails.of("VALIDATION_FAILED", fieldErrors));
         }
 
+        // 4.5) 每日限额：今日已尝试（ACCEPTED/FAILED/UNKNOWN）达到限额 → 429 拒绝受理。
+        int dailyLimit = dailyLimit();
+        if (dailyLimit > 0 && sendJobMapper.countAttemptedToday(ownerId) >= dailyLimit) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.RATE_LIMITED,
+                    "今日发送已达限额 " + dailyLimit + " 封，请明日再发或联系管理员调整限额");
+        }
+
         // 5) 不可变审批快照（批准人 + 完整载荷 + 指纹）。
         EmailApproval approval = new EmailApproval();
+        approval.setId(nextId());
         approval.setOwnerId(ownerId);
         approval.setPreviewId(request.previewId());
         approval.setApproverId(approver.requireOwnerId());
@@ -174,7 +193,8 @@ public class EmailSendService {
         approval.setExpiresAt(OffsetDateTime.now().plusMinutes(APPROVAL_TTL_MINUTES));
         approvalMapper.insert(approval);
 
-        // 6) 作业（QUEUED + checks 快照 + idempotency_key）。
+        // 6) 作业（QUEUED + checks 快照 + idempotency_key + 稳定 Message-ID）。
+        //    Message-ID 首次受理时生成，跨重试不变（EMAIL-FLOW §5.3，TBD-10 冻结）。
         EmailSendJob job = new EmailSendJob();
         job.setOwnerId(ownerId);
         job.setAccountId(request.accountId());
@@ -193,6 +213,8 @@ public class EmailSendService {
         job.setScheduleAt(request.scheduleAt());
         job.setReplyToEmailId(request.replyToEmailId());
         job.setFollowupTaskId(request.followupTaskId());
+        job.setMessageId(stableMessageId(ownerId));
+        job.setMaxAttempts(MAX_ATTEMPTS);
         sendJobMapper.insert(job);
         accountMapper.incrementQueued(ownerId, account.getId());
 
@@ -243,8 +265,139 @@ public class EmailSendService {
     }
 
     // ---------------------------------------------------------------------
+    // J15：取消 / 暂停 / 恢复（未开始作业的运维操作）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 取消未开始作业（QUEUED/PAUSED → CANCELLED）。
+     *
+     * @throws BusinessException 409 STATE_CONFLICT：SENDING/已终态作业不可取消
+     */
+    @Transactional
+    public void cancel(long ownerId, long id) {
+        EmailSendJob job = requireJob(ownerId, id);
+        if (!"QUEUED".equals(job.getStatus()) && !"PAUSED".equals(job.getStatus())) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "作业已" + job.getStatus() + "，无法取消（SENDING 与已终态作业不可取消）");
+        }
+        if (sendJobMapper.markCancelled(ownerId, id) == 0) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "取消失败：作业状态已变化，请刷新后重试");
+        }
+        log.info("发送作业已取消 owner={} jobId={}", ownerId, id);
+    }
+
+    /** 暂停未开始作业（QUEUED → PAUSED，例如账号临时停用）。 */
+    @Transactional
+    public void pause(long ownerId, long id) {
+        EmailSendJob job = requireJob(ownerId, id);
+        if (!"QUEUED".equals(job.getStatus())) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "仅 QUEUED 作业可暂停（当前 " + job.getStatus() + "）");
+        }
+        if (sendJobMapper.pauseJob(ownerId, id) == 0) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "暂停失败：作业状态已变化，请刷新后重试");
+        }
+        log.info("发送作业已暂停 owner={} jobId={}", ownerId, id);
+    }
+
+    /** 恢复暂停作业（PAUSED → QUEUED；人工确认停止条件已解除后）。 */
+    @Transactional
+    public void resume(long ownerId, long id) {
+        EmailSendJob job = requireJob(ownerId, id);
+        if (!"PAUSED".equals(job.getStatus())) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "仅 PAUSED 作业可恢复（当前 " + job.getStatus() + "）");
+        }
+        if (sendJobMapper.resumeJob(ownerId, id) == 0) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "恢复失败：作业状态已变化，请刷新后重试");
+        }
+        log.info("发送作业已恢复 owner={} jobId={}", ownerId, id);
+    }
+
+    /**
+     * 人工核对 UNKNOWN 作业（结果未知停止盲目重发后，人工核对实际投递情况）。
+     *
+     * @param outcome SENT（实际已投递）/ NOT_SENT（未投递，可安全重发）
+     * @return 核对后的作业视图
+     */
+    @Transactional
+    public SendJobView reconcile(long ownerId, long id, String outcome) {
+        EmailSendJob job = requireJob(ownerId, id);
+        if (!"UNKNOWN".equals(job.getStatus())) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "仅 UNKNOWN 作业需人工核对（当前 " + job.getStatus() + "）");
+        }
+        String status;
+        String error;
+        String reconcileJson;
+        if ("SENT".equalsIgnoreCase(outcome)) {
+            status = "ACCEPTED";
+            error = null;
+            reconcileJson = Json.write(Map.of("outcome", "SENT", "messageId", job.getMessageId(),
+                    "reconciledAt", OffsetDateTime.now().toString()));
+        } else if ("NOT_SENT".equalsIgnoreCase(outcome)) {
+            status = "FAILED";
+            error = "人工核对：未投递（结果未知停止重发后人工确认未送达）";
+            reconcileJson = Json.write(Map.of("outcome", "NOT_SENT", "messageId", job.getMessageId(),
+                    "reconciledAt", OffsetDateTime.now().toString()));
+        } else {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.VALIDATION_FAILED,
+                    "outcome 必须为 SENT 或 NOT_SENT");
+        }
+        if (sendJobMapper.reconcile(ownerId, id, status, reconcileJson, error) == 0) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.STATE_CONFLICT,
+                    "核对失败：作业状态已变化，请刷新后重试");
+        }
+        log.info("UNKNOWN 作业已人工核对 owner={} jobId={} outcome={}", ownerId, id, outcome);
+        return toView(sendJobMapper.findById(ownerId, id), null);
+    }
+
+    // ---------------------------------------------------------------------
     // 内部
     // ---------------------------------------------------------------------
+
+    private EmailSendJob requireJob(long ownerId, long id) {
+        EmailSendJob job = sendJobMapper.findById(ownerId, id);
+        if (job == null) {
+            throw new com.pcb.leadintelligence.platform.error.BusinessException(
+                    com.pcb.leadintelligence.platform.error.ErrorKey.NOT_FOUND, "发送作业不存在: " + id);
+        }
+        return job;
+    }
+
+    /** 每日限额（0 = 不限制；日界线/计数口径 TBD-17）。 */
+    @org.springframework.beans.factory.annotation.Value("${app.email.daily-limit:200}")
+    private int dailyLimitValue;
+
+    private int dailyLimit() {
+        return dailyLimitValue;
+    }
+
+    /** 暂时失败的安全重试上限（永久失败不自动重发，认证失败等直接终态 FAILED）。 */
+    private static final int MAX_ATTEMPTS = 5;
+
+    /**
+     * 稳定 Message-ID：首次受理时生成，跨重试不变。
+     *
+     * <p>格式 {@code <ownerId.随机8位@pcb-leadintelligence.invalid>}：Owner 维度前缀 +
+     * 随机段保证全局唯一；域名用 .invalid（RFC 2606 保留，不真实投递）。
+     */
+    private static String stableMessageId(long ownerId) {
+        String suffix = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        return "<" + ownerId + "." + suffix + "@pcb-leadintelligence.invalid>";
+    }
 
     private EmailAccount requireAccount(long ownerId, Long accountId) {
         if (accountId == null) {
@@ -288,16 +441,60 @@ public class EmailSendService {
     private SendJobView toView(EmailSendJob job, List<SendJobEvent> events) {
         List<SendJobEvent> audit = events == null ? List.of(new SendJobEvent(
                 job.getCreatedAt(), "queued", "已受理（人工批准）")) : events;
+        // 派生展示字段（列表/抽屉里的公司、联系人、发件账号、Campaign 名称）。
+        var company = job.getCompanyId() == null ? null
+                : companyMapper.findById(job.getOwnerId(), job.getCompanyId());
+        var contact = job.getContactId() == null ? null
+                : contactMapper.findById(job.getOwnerId(), job.getContactId());
+        var account = job.getAccountId() == null ? null
+                : accountMapper.findById(job.getOwnerId(), job.getAccountId());
+        var campaign = job.getCampaignId() == null ? null
+                : campaignMapper.findById(job.getOwnerId(), job.getCampaignId());
         return new SendJobView(
-                job.getId(), null, job.getAccountId(), job.getCompanyId(), String.valueOf(job.getContactId()),
+                String.valueOf(job.getId()),
+                job.getCampaignId() == null ? null : String.valueOf(job.getCampaignId()),
+                job.getAccountId(), job.getCompanyId(), String.valueOf(job.getContactId()),
                 job.getToEmail(), job.getSubject(), job.getBody(), job.getTemplateId(),
                 job.getTemplateVersion(), job.getAiGenerated(),
                 null, null, null,
                 job.getScheduleAt(), job.getCreatedAt(), job.getStatus(), job.getMessageId(),
                 job.getReplyToEmailId(), null, job.getFollowupTaskId(),
                 Json.read(job.getChecks(), PrecheckResult.class), job.getIdempotencyKey(),
-                audit, List.of(), job.getError(), Map.of(),
-                null, null, null, null, false, null, false, null);
+                audit, workerChecks(job), job.getError(), reconcile(job),
+                company == null ? null : company.getCompanyName(),
+                contact == null ? null : contact.getFullName(),
+                account == null ? null : account.getEmailAddress(),
+                campaign == null ? null : campaign.getName(),
+                false, null, false, job.getSentAt(),
+                job.getBlockedReason());
+    }
+
+    /**
+     * 发信前重校验留痕 → 前端 workerChecks。
+     *
+     * <p>worker_checks 列存 {@code {"recheckedAt":..., "enqueueChecks":{...}}}，抽屉里逐项展示的是
+     * 发信前那次复检的结果；入队前快照另有 checks 列，二者都保留以满足「双重校验可审计」。
+     */
+    private List<PrecheckCheck> workerChecks(EmailSendJob job) {
+        Map<String, Object> raw = Json.readMap(job.getWorkerChecks());
+        if (raw == null) {
+            return List.of();
+        }
+        Object enqueue = raw.get("enqueueChecks");
+        PrecheckResult snapshot = enqueue == null ? null
+                : Json.read(String.valueOf(enqueue), PrecheckResult.class);
+        return snapshot == null || snapshot.checks() == null ? List.of() : snapshot.checks();
+    }
+
+    /** 人工核对结果（UNKNOWN 作业由人工判定的记录）→ 前端 reconcile。 */
+    private Map<String, Object> reconcile(EmailSendJob job) {
+        Map<String, Object> raw = Json.readMap(job.getReconcile());
+        return raw == null ? Map.of() : raw;
+    }
+
+    /** BIGINT id 生成（无 DB 默认，沿用项目既有 UUID-long 惯例）。 */
+    private static long nextId() {
+        return UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE;
     }
 
     /** JSON 小工具（checks/snapshot JSONB 列以字符串承载）。 */
@@ -316,6 +513,18 @@ public class EmailSendService {
             }
             try {
                 return new com.fasterxml.jackson.databind.ObjectMapper().readValue(json, type);
+            } catch (Exception ex) {
+                return null;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        static Map<String, Object> readMap(String json) {
+            if (json == null || json.isBlank()) {
+                return null;
+            }
+            try {
+                return new com.fasterxml.jackson.databind.ObjectMapper().readValue(json, Map.class);
             } catch (Exception ex) {
                 return null;
             }

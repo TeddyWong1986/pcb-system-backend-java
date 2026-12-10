@@ -33,7 +33,11 @@ public class EmailPrecheckController {
         this.authenticatedOwner = authenticatedOwner;
     }
 
-    @PostMapping("/email-precheck")
+    /**
+     * 契约路径 {@code /emails/precheck}（ENDPOINT-INVENTORY.md）与 {@code /email-precheck} 并存，
+     * 同上：前端按契约调用 /emails/precheck。
+     */
+    @PostMapping({"/email-precheck", "/emails/precheck"})
     @Operation(summary = "预检（只读；blocking 项阻止发送）")
     public ApiResponse<PrecheckResult> precheck(@Valid @RequestBody EmailPrecheckRequest request) {
         return ApiResponse.success(precheckService.precheck(authenticatedOwner.requireOwnerId(), request));

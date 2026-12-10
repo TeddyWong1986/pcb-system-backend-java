@@ -132,11 +132,27 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("email_send_jobs", "idempotency_key")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("11\t")
                 && entry.contains("email accounts templates preview approval"));
+        // V12（J15）：发送作业租约/三分法列 + Campaign 表；V13：Campaign 逐人状态约束放宽。
+        assertThat(tableExists("email_campaigns")).isTrue();
+        assertThat(tableExists("email_campaign_targets")).isTrue();
+        assertThat(columnExists("email_send_jobs", "lease_token")).isTrue();
+        assertThat(columnExists("email_send_jobs", "message_id")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("12\t")
+                && entry.contains("email send jobs lease and campaigns"));
+        assertThat(history).anyMatch(entry -> entry.startsWith("13\t")
+                && entry.contains("email campaign target statuses"));
+        // V14（J15）：抑制名单 type/note/source/removed_* 列（软删除保留审计）。
+        assertThat(columnExists("email_suppressions", "type")).isTrue();
+        assertThat(columnExists("email_suppressions", "note")).isTrue();
+        assertThat(columnExists("email_suppressions", "source")).isTrue();
+        assertThat(columnExists("email_suppressions", "removed_at")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("14\t")
+                && entry.contains("email suppression note source"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(11);
+        assertThat(migrationHistory()).hasSize(14);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

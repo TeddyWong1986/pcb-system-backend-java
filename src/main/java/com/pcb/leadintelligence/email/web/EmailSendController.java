@@ -68,4 +68,37 @@ public class EmailSendController {
     public ApiResponse<SendJobView> get(@PathVariable long id) {
         return ApiResponse.success(sendService.get(authenticatedOwner.requireOwnerId(), id));
     }
+
+    // ---------------------------------------------------------------------
+    // J15：取消 / 暂停 / 恢复 / 人工核对
+    // ---------------------------------------------------------------------
+
+    @PostMapping("/email-send-jobs/{id}/cancel")
+    @Operation(summary = "取消未开始作业（QUEUED/PAUSED → CANCELLED）")
+    public ApiResponse<Void> cancel(@PathVariable long id) {
+        sendService.cancel(authenticatedOwner.requireOwnerId(), id);
+        return ApiResponse.success(null);
+    }
+
+    @PostMapping("/email-send-jobs/{id}/pause")
+    @Operation(summary = "暂停未开始作业（QUEUED → PAUSED）")
+    public ApiResponse<Void> pause(@PathVariable long id) {
+        sendService.pause(authenticatedOwner.requireOwnerId(), id);
+        return ApiResponse.success(null);
+    }
+
+    @PostMapping("/email-send-jobs/{id}/resume")
+    @Operation(summary = "恢复暂停作业（PAUSED → QUEUED）")
+    public ApiResponse<Void> resume(@PathVariable long id) {
+        sendService.resume(authenticatedOwner.requireOwnerId(), id);
+        return ApiResponse.success(null);
+    }
+
+    @PostMapping("/email-send-jobs/{id}/reconcile")
+    @Operation(summary = "人工核对 UNKNOWN 作业（SENT / NOT_SENT）")
+    public ApiResponse<SendJobView> reconcile(@PathVariable long id,
+                                              @RequestParam String outcome) {
+        return ApiResponse.success(
+                sendService.reconcile(authenticatedOwner.requireOwnerId(), id, outcome));
+    }
 }

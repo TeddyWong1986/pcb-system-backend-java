@@ -34,11 +34,14 @@ public class EmailPreviewService {
 
     private final EmailTemplateService templateService;
     private final EmailPreviewMapper previewMapper;
+    private final EmailRenderContextBuilder renderContextBuilder;
 
     public EmailPreviewService(EmailTemplateService templateService,
-                               EmailPreviewMapper previewMapper) {
+                               EmailPreviewMapper previewMapper,
+                               EmailRenderContextBuilder renderContextBuilder) {
         this.templateService = templateService;
         this.previewMapper = previewMapper;
+        this.renderContextBuilder = renderContextBuilder;
     }
 
     /**
@@ -48,7 +51,7 @@ public class EmailPreviewService {
      * @return 预览结果（previewId + fingerprint + expiresAt）
      */
     public EmailPreviewResult preview(long ownerId, EmailPreviewRequest request) {
-        Map<String, Object> context = buildContext(request);
+        Map<String, Object> context = buildContext(ownerId, request);
         EmailTemplateService.RenderResult rendered = templateService.render(
                 request.subject(), request.body(), context);
         String fingerprint = fingerprint(ownerId, request, rendered.subject(), rendered.body());
@@ -72,26 +75,26 @@ public class EmailPreviewService {
         log.info("邮件预览已生成 owner={} previewId={} fingerprint={} missing={} unknown={}",
                 ownerId, preview.getId(), fingerprint, rendered.missing(), rendered.unknown());
         return new EmailPreviewResult(
-                preview.getId(), fingerprint, rendered.subject(), rendered.body(),
+                String.valueOf(preview.getId()), fingerprint, rendered.subject(), rendered.body(),
                 rendered.missing(), rendered.unknown(), context,
                 request.to(), preview.getExpiresAt());
     }
 
-    /** 组装渲染上下文：companyId/contactId/productName 直传 + 联系人/公司字段（只读派生）。 */
-    private Map<String, Object> buildContext(EmailPreviewRequest request) {
-        Map<String, Object> context = new LinkedHashMap<>();
-        if (request.companyId() != null) {
-            context.put("companyId", request.companyId());
-            context.put("company.name", "公司 " + request.companyId());
+    /** 组装渲染上下文：库内真实公司/联系人/发件账号取值（与受理、Worker 同一口径）。 */
+    private Map<String, Object> buildContext(long ownerId, EmailPreviewRequest request) {
+        return renderContextBuilder.build(ownerId, request.companyId(),
+                parseId(request.contactId()), request.accountId(), request.productName());
+    }
+
+    private static Long parseId(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
         }
-        if (request.contactId() != null) {
-            context.put("contactId", request.contactId());
-            context.put("contact.name", "联系人 " + request.contactId());
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ex) {
+            return null;
         }
-        if (request.productName() != null && !request.productName().isBlank()) {
-            context.put("productName", request.productName());
-        }
-        return context;
     }
 
     /** 当前模板版本（无模板 = 0）。 */

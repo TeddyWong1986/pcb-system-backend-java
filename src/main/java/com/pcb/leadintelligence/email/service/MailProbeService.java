@@ -37,6 +37,14 @@ public class MailProbeService {
     /** 试连超时（毫秒）。 */
     private static final int TIMEOUT_MS = 10_000;
 
+    /**
+     * 仅隔离测试邮箱使用：自签证书没有可信 CA 链，Jakarta Mail 会按 TLS_ERROR 拒绝。
+     * 默认 false；与 {@code app.email.smtp.trust-all-certs} 同一个开关，试连与真实发信
+     * 必须对证书策略保持一致，否则会出现「试连通过但发信失败」的假绿灯。
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.email.smtp.trust-all-certs:false}")
+    private boolean trustAllCerts;
+
     /** 探测结果：status 四态之一 + 原始错误信息（截断到 512 字符入库）。 */
     public record ProbeResult(String status, String message) {
     }
@@ -60,6 +68,14 @@ public class MailProbeService {
             props.put("mail.smtp.ssl.enable", "true");
         } else {
             props.put("mail.smtp.starttls.enable", "true");
+            // 服务器未声明 STARTTLS 时直接失败，不静默降级为明文（与发信传输的安全默认一致）。
+            props.put("mail.smtp.starttls.required", "true");
+        }
+        if (trustAllCerts) {
+            // 与发信传输共用开关：自签证书的隔离测试邮箱要能试连成功，
+            // 否则出现「试连 TLS_ERROR、真实发信却通过」的反向假信号。
+            props.put("mail.smtp.ssl.trust", "*");
+            props.put("mail.smtp.ssl.checkserveridentity", "false");
         }
         Session session = Session.getInstance(props);
         try {
@@ -96,6 +112,11 @@ public class MailProbeService {
             props.put("mail.imap.ssl.enable", "true");
         } else {
             props.put("mail.imap.starttls.enable", "true");
+            props.put("mail.imap.starttls.required", "true");
+        }
+        if (trustAllCerts) {
+            props.put("mail.imap.ssl.trust", "*");
+            props.put("mail.imap.ssl.checkserveridentity", "false");
         }
         Session session = Session.getInstance(props);
         try (Store store = session.getStore("imap")) {

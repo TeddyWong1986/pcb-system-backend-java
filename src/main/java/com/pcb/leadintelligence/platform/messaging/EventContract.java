@@ -48,6 +48,15 @@ public final class EventContract {
     /** 事件类型：邮件作业已受理（QUEUED）。 */
     public static final String EVENT_EMAIL_SEND_QUEUED = "email.send.queued";
 
+    /** 事件类型：SMTP 明确接受（记录接受事实，审计链完整）。 */
+    public static final String EVENT_EMAIL_SEND_ACCEPTED = "email.send.accepted";
+
+    /** 事件类型：业务拦截（抑制/未处理回复/失效审批等，保留可审计原因）。 */
+    public static final String EVENT_EMAIL_SEND_BLOCKED = "email.send.blocked";
+
+    /** 事件类型：结果未知（停止盲目重发，待人工核对）。 */
+    public static final String EVENT_EMAIL_SEND_UNKNOWN = "email.send.unknown";
+
     /** 聚合类型：发送作业。 */
     public static final String AGGREGATE_EMAIL_SEND_JOB = "email_send_job";
 
@@ -66,6 +75,10 @@ public final class EventContract {
 
     /** 事件类型是否已冻结（消费端只处理认识的类型，其余直接丢弃并记录，避免未知类型进死信淹没告警）。 */
     public static boolean isKnownEventType(String eventType) {
-        return EVENT_CRAWL_COMMAND.equals(eventType) || EVENT_CRAWL_RESULT.equals(eventType);
+        return EVENT_CRAWL_COMMAND.equals(eventType) || EVENT_CRAWL_RESULT.equals(eventType)
+                || EVENT_EMAIL_SEND_QUEUED.equals(eventType)
+                || EVENT_EMAIL_SEND_ACCEPTED.equals(eventType)
+                || EVENT_EMAIL_SEND_BLOCKED.equals(eventType)
+                || EVENT_EMAIL_SEND_UNKNOWN.equals(eventType);
     }
 }

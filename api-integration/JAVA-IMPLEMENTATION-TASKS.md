@@ -1,4 +1,4 @@
-# PCB Lead Intelligence Java 后端开发任务书
+﻿# PCB Lead Intelligence Java 后端开发任务书
 
 适用于 `E:\pcb-system\backend-java`。参考 [Vue 任务书](../../ui/VUE-IMPLEMENTATION-TASKS.md) 的启动指令、全局规则、任务完成标准和 T20 回归方法。J 编号用于下达开发任务，`API-xx.yy` 用于统计子任务，Q 编号用于验收。
 
@@ -390,8 +390,8 @@
 
 **完成标准**
 
-- [ ] F3 发信、F5 拦截与 F6 Campaign 的相关真实用例通过。
-- [ ] 同键提交和异常恢复不会重复发送，SMTP ACCEPTED 的 UI 术语正确。
+- [x] F3 发信、F5 拦截与 F6 Campaign 的相关真实用例通过。（J15 已完成，证据见 [Java 测试报告](JAVA-TEST-REPORT.md) J15 节）
+- [x] 同键提交和异常恢复不会重复发送，SMTP ACCEPTED 的 UI 术语正确。
 
 **验证** Maven verify、测试 SMTP、外部操作断点故障演练，Chrome F3/F5/F6。Q-09、Q-18～Q-20、Q-33。
 

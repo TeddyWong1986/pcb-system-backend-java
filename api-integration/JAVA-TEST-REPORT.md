@@ -1085,5 +1085,72 @@ Vue（新增 12 例，总数 445 → 457）：
 
 - Chrome 预览/预检/审批 UI 验证待前端联调：后端信封与 `fieldErrors[]` 已就绪，Vue `src/components/email/` 适配属前端任务。
 - SMTP/IMAP 公网真实试连按账号实际状态记录（本机无公网入站，仅协议级探测验证）。
-- Q-17/Q-18/Q-32/Q-33 相关子项：凭据边界复用 J10（Q-17 ✅）、变量缺失分级（Q-32 ✅）、审批失效条件（Q-18/Q-33 ✅）；Chrome UI 呈现待前端。
+- Q-17/Q-18/Q-32/Q-33 相关子项：凭据边界复用 J10（Q-17 ✅）、变量缺失分级（Q-32 ✅）、审批失效条件（Q-18/Q-33 ✅）；Chrome UI 呈现待前端（J15 已补做，见下节）。
+
+## J15 发信 Worker、邮件作业与 Campaign（2026-12-10）
+
+### 环境
+
+| 项目 | 实测值 |
+|---|---|
+| 工作目录 | `E:\pcb-system\backend-java` |
+| JDK | Temurin **21.0.13.1+2**（`E:\AICache\jdk\jdk-21.0.13.1+2`，经 `JAVA_HOME` 注入） |
+| Maven | **3.9.9**（Maven Wrapper） |
+| PostgreSQL | 16.10（真实外部实例 `127.0.0.1:55433`，库 `pcb_j15_e2e`；测试库 `postgres`） |
+| Spring Boot | 3.5.16（Spring MVC Servlet 栈） |
+| 进程角色 | `APP_ROLE=api`（8080）+ `APP_ROLE=worker`（发信 Worker）双进程 |
+| SMTP 夹具 | 本地 `127.0.0.1:2525` 自建夹具，**accept 模式**（收信并回 250）与 **hang 模式**（接受连接不应答，用于超时/未知结果） |
+| 前端 | Vite dev server `http://127.0.0.1:5173`，`VITE_USE_MOCK=false` 代理到 8080；真实 Chrome（Playwright `chromium_headless_shell`） |
+| 启动参数 | `java -Dapp.email.smtp.transport=real -Dapp.email.smtp.trust-all-certs=true -jar target\pcb-lead-intelligence.jar`（先清 `http_proxy`/`https_proxy`，否则 `Start-Process` 报 duplicate key） |
+
+### 交付物
+
+- 迁移：`V12__email_send_jobs_lease_and_campaigns.sql`（`email_send_jobs` 补租约 `lease_token`/`lease_expires_at`、`idempotency_key` 唯一约束、`worker_checks`、`events`、暂停/恢复列；新增 `email_campaigns`、`email_campaign_targets`）、`V13__email_campaign_target_statuses.sql`（目标状态 CHECK）、`V14__email_suppression_note_source.sql`（`email_suppressions` 补 `type`/`note`/`source`/`removed_at`/`removed_by` + 唯一索引 `idx_email_suppressions_owner_email_reason`）。
+- 三分法传输层：`EmailSmtpSendCommand`、`SmtpSendResult`（**ACCEPTED / FAILED / UNKNOWN**）、`RealEmailSmtpTransport`（原生 socket，按账号 host/port/security 发信，**无内部重试**，超时归 UNKNOWN）。
+- 受理与作业：`EmailSendService`（受理即入队、同 `Idempotency-Key` 重放返回同一 job 且 `replayed=true`、预览指纹快照比对、`STATE_CONFLICT`、每日限额、`cancel`/`pause`/`resume`/`reconcile`）、`EmailSendWorker`（**入队前与发信前双重校验**：授权快照、抑制名单、回复、每日限额；拒绝保留可审计 `blockedReason` 与九项 `workerChecks`；UNKNOWN 停止盲目重发）。
+- Campaign：`EmailCampaignService`（受理、逐收件人审批、暂停/恢复/取消、定时到点发送）、`EmailCampaignController`。
+- 抑制：`EmailSuppressionService` + `EmailSuppressionController`。
+- 契约路径别名：`EmailPreviewController` `@PostMapping({"/email-previews","/emails/preview"})`、`EmailPrecheckController` `{"/email-precheck","/emails/precheck"}`（Vue `src/api/modules/email.ts` 按契约调 `/emails/*`）。
+- 视图补全：`EmailDtos.SendJobView` 补 `blockedReason`/`companyName`/`contactName`/`accountEmail`/`campaignName`，发信页与抽屉可显示拦截原因与公司/账号/Message-ID。
+
+### 完成标准执行结果
+
+| 完成标准 | 结果 | 证据 |
+|---|---|---|
+| F3 发信真实用例 | ✅ | `EmailSendWorkerAndCampaignIntegrationTest#workerRecordsAcceptedFactWithStableMessageId`；Chrome Compose→公司/联系人/模板→预览→批准→提交→Sent 页状态 **Accepted (SMTP)** 并明确标注「≠ delivered」 |
+| F5 拦截真实用例 | ✅ | `#suppressionAfterEnqueueBlocksAtSendTimeWithAuditableReason`（入队后、发信前插入抑制 → 不发送且留原因）、`#expiredApprovalSnapshotBlocksWithReason`；Chrome 抽屉显示「Blocked at send time: suppression: 收件地址已被抑制（MANUAL），不能发送」+ 九项 queue-time checks；夹具无新邮件 |
+| F6 Campaign 真实用例 | ✅ | `#campaignSubmitApprovesPerRecipientWithoutBatchFailure`、`#scheduledCampaignSendsWhenDue`、`#campaignPauseResumeCancelLifecycle`；Chrome Campaign 列表/向导/逐人审批/暂停恢复 |
+| 同键提交不重复发送 | ✅ | 同 `Idempotency-Key` 二次提交返回同一 job 与同一 Message-ID，SMTP 夹具只收到 1 封 |
+| 异常恢复不重复发送 | ✅ | `#unknownResultStopsBlindResendAndSupportsManualReconcile`：夹具切 hang 模式 → 超时后作业保持 UNKNOWN、`attempt` 不增、`reconcile` 可人工核对 Message-ID，不自动重发；进程重启后仍不重发 |
+| SMTP ACCEPTED UI 术语正确 | ✅ | Sent 页列头/图例写「Accepted (SMTP) — ≠ delivered」，与后端 `ACCEPTED` 语义一致，不出现「Delivered/已送达」冒充 |
+
+### 验证命令
+
+| 完成标准 / 用例 | 执行命令和环境 | 结果 / 退出码 / 通过-总数 | 证据及遗留 |
+|---|---|---|---|
+| `.\mvnw.cmd -o verify` | `$env:PCB_TEST_POSTGRES_URL='jdbc:postgresql://127.0.0.1:55433/postgres'`，Temurin 21.0.13.1 | **BUILD SUCCESS，Tests run: 237, Failures: 0, Errors: 0, Skipped: 0**，总耗时 5:34 | 日志 `E:\AICache\j15-logs\j15-verify.log`；J13 223 → J15 **+14 例**（`EmailSendWorkerAndCampaignIntegrationTest` 11 + `EmailFlowEndpointIntegrationTest` 增 3） |
+| 隔离测试邮箱端到端 | API + Worker 双进程 + 本地 SMTP 夹具 accept 模式 | 作业落 ACCEPTED，夹具恰好收到 1 封，`Message-ID` 稳定可查 | 无公网依赖；夹具脚本 `E:\AICache\j15-smtp\smtp_test_server.py` |
+| 断点故障演练 | 夹具切 hang 模式，发信超时 | 作业保持 UNKNOWN，`attempt` 不增，不重发；`reconcile` 返回可核对信息 | 模拟「SMTP 已接受但本地写入失败/进程重启」的最坏路径 |
+| 限额 | `#dailyLimitRejectsEnqueueWith429` | 超每日限额 → 429 | — |
+| 生命周期 | `#cancelPauseResumeJobLifecycle`、`#transientFailureRetriesWithBackoffUntilExhausted`、`#authenticationFailureIsNotRetried` | 取消/暂停/恢复生效；瞬时失败按退避重试至耗尽；认证失败不重试 | — |
+| Chrome F3/F5/F6 | Playwright 真实 Chrome，`E:\pcb-system\front-vue\j15-*.cjs` | F3/F5/F6 均通过，截图存 `E:\AICache\j15-logs\` | 公司详情页 `Number(route.params.id)` 截断雪花 ID 属 J06/J07 遗留，未在 J15 修 |
+| Q-33 页面子项 | `/email/sent`、`/email/campaigns`、`/email/suppressions` | 375/768/1024/1440 四档宽度无横向溢出；axe（wcag2a/2aa）critical+serious **0**；空态「No send jobs match / Compose an email or clear the filters.」；错误态「Couldn't load data [500] … Retry」点重试恢复 10 行；中文（localStorage `pcb.language=zh-CN`）标题「已发邮件」、表头「收件人/公司/主题/账户/发送时间/SMTP 状态/回复状态/退信状态」、行内「排期 — 被阻断 — — 查看」；Tab 可达 | 报告 `E:\AICache\j15-logs\q33-report.json`；空态根类名为 `.state`（`EmptyState.vue`） |
+
+### 首跑失败与修复
+
+| 轮次 | 结果 | 根因 | 修复 |
+|---|---|---|---|
+| 编译轮 | `record component companyName is already defined` | `EmailDtos.SendJobView` 重复追加了 companyName/contactName/accountEmail/campaignName | 记录末尾只保留 `blockedReason`，删除重复四组件 |
+| 集成轮 | 1 失败 | `RealEmailSmtpTransport` 忽略账号自身 host/port/security，且不支持非 TLS，无法对接隔离测试邮箱 | 传输层改为按账号配置发信并支持 `app.email.smtp.transport=real` 下的 trust-all-certs |
+| Chrome 轮 | 预检报「邮箱账号不存在: 2130967850057867300」 | `EmailAccountView.id` 为 `long`，雪花 ID 被 JS 截断 | 视图 `id` 改字符串（同 `CompanyRowDto` 的 V4 契约做法） |
+| Chrome 轮 | 公司选择后 `companyId` 为空、联系人保持 disabled | `CompanySelector.vue` 的 `onChange` 仅接受 `number`，后端返回字符串雪花 ID | `modelValue` 放宽为 `number \| string`，emit 原值，`select` 用 `String(c.id) === String(id)` 匹配 |
+| 契约轮 | Vue 调 `/emails/preview`、`/emails/precheck` 404 | 后端原只有 `/email-preview`、`/email-precheck` | 控制器补契约路径别名，两套路径同时可用 |
+
+### 遗留
+
+- **J14（API-12 IMAP 收件/回复/抑制）实际未执行**：代码库无 IMAP 增量同步实现（仅 `MailProbeService.java:126` 的 INBOX 试连探测），`PROGRESS.md` 此前也无 J14 记录，与任务书「前置 J14 ✅」口径不一致。J15 的抑制表与回复校验基于 V11/V14 现有表结构实现；IMAP 真实回信入库与回复停止矩阵的收件侧待 J14。
+- `GET /api/v1/notifications` 恒 400「Parameter id has an invalid type.」，每页控制台多条 400，非 J15 范围。
+- 公司详情页 `Number(route.params.id)` 截断雪花 ID（J06/J07 遗留，`VUE-CONTRACT-DIFF.md` V11 已登记）。
+- 容器运行时相关子项（镜像 digest、`compose up --wait`）仍待有 Docker 环境复跑。
+- Vue 侧 J15 适配改动（`CompanySelector.vue`、发送/Campaign/Sent 页面）在 `front-vue` 工作区，需随该仓库单独提交。
 

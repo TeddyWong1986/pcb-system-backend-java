@@ -104,6 +104,13 @@ public interface ContactMapper extends BaseMapper<Contact> {
             "WHERE id = #{id} AND owner_id = #{ownerId} AND archived_at IS NOT NULL")
     int restore(@Param("id") Long id, @Param("ownerId") Long ownerId);
 
+    /** J15：抑制名单同步联系人邮箱状态（系统推导，非用户编辑；无乐观锁要求）。 */
+    @Update("UPDATE contacts SET email_status = #{status}, updated_at = now() " +
+            "WHERE id = #{id} AND owner_id = #{ownerId}")
+    int updateEmailStatus(@Param("id") Long id,
+                          @Param("ownerId") Long ownerId,
+                          @Param("status") String status);
+
     /**
      * 同公司内邮箱占用查询（DUPLICATE_CONTACT_EMAIL 409 的 details.contactId 来源）。
      * 大小写不敏感，忽略已归档行（与部分唯一索引口径一致）。

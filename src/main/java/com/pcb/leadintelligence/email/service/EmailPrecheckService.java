@@ -52,6 +52,7 @@ public class EmailPrecheckService {
     private final CompanyMapper companyMapper;
     private final ContactMapper contactMapper;
     private final EmailTemplateService templateService;
+    private final EmailRenderContextBuilder renderContextBuilder;
 
     public EmailPrecheckService(EmailAccountMapper accountMapper,
                                 EmailTemplateMapper templateMapper,
@@ -59,7 +60,8 @@ public class EmailPrecheckService {
                                 EmailInboxMessageMapper inboxMapper,
                                 CompanyMapper companyMapper,
                                 ContactMapper contactMapper,
-                                EmailTemplateService templateService) {
+                                EmailTemplateService templateService,
+                                EmailRenderContextBuilder renderContextBuilder) {
         this.accountMapper = accountMapper;
         this.templateMapper = templateMapper;
         this.suppressionMapper = suppressionMapper;
@@ -67,6 +69,7 @@ public class EmailPrecheckService {
         this.companyMapper = companyMapper;
         this.contactMapper = contactMapper;
         this.templateService = templateService;
+        this.renderContextBuilder = renderContextBuilder;
     }
 
     /** 执行全部检查并分类 blocking / warnings。 */
@@ -74,7 +77,7 @@ public class EmailPrecheckService {
         List<PrecheckCheck> checks = new ArrayList<>();
         checks.add(checkAccount(ownerId, request));
         checks.add(checkTemplate(ownerId, request));
-        checks.add(checkVariables(request));
+        checks.add(checkVariables(ownerId, request));
         checks.add(checkCompany(ownerId, request));
         checks.add(checkContact(ownerId, request));
         checks.add(checkSuppression(ownerId, request));
@@ -129,14 +132,9 @@ public class EmailPrecheckService {
     }
 
     /** 3) 变量：渲染 missing → block；unknown → warn。 */
-    private PrecheckCheck checkVariables(EmailPrecheckRequest request) {
-        Map<String, Object> context = new LinkedHashMap<>();
-        if (request.companyId() != null) {
-            context.put("companyId", request.companyId());
-        }
-        if (request.contactId() != null) {
-            context.put("contactId", request.contactId());
-        }
+    private PrecheckCheck checkVariables(long ownerId, EmailPrecheckRequest request) {
+        Map<String, Object> context = renderContextBuilder.build(ownerId, request.companyId(),
+                parseId(request.contactId()), request.accountId(), null);
         EmailTemplateService.RenderResult rendered = templateService.render(
                 request.subject(), request.body(), context);
         if (!rendered.missing().isEmpty()) {
@@ -182,13 +180,17 @@ public class EmailPrecheckService {
                 "联系人有效（" + contact.getFullName() + "）");
     }
 
-    /** 6) 抑制：退订/退信/无效/人工 → block。 */
+    /** 6) 抑制：退订/退信/无效/人工 → block（地址级精确匹配 + 域名级后缀匹配）。 */
     private PrecheckCheck checkSuppression(long ownerId, EmailPrecheckRequest request) {
         String email = request.to() == null ? contactEmail(ownerId, request) : request.to();
         if (email == null || email.isBlank()) {
             return check("suppression", "退订/退信抑制", "block", "收件地址为空，无法检查抑制状态");
         }
         List<String> reasons = suppressionMapper.findReasons(ownerId, email);
+        if (reasons.isEmpty() && email.contains("@")) {
+            String domain = email.substring(email.indexOf('@') + 1).toLowerCase(java.util.Locale.ROOT);
+            reasons = suppressionMapper.findReasonsForDomain(ownerId, domain);
+        }
         if (!reasons.isEmpty()) {
             return check("suppression", "退订/退信抑制", "block",
                     "收件地址已被抑制（" + String.join(", ", reasons) + "），不能发送");

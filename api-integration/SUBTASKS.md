@@ -1,4 +1,4 @@
-# Java 实施子任务清单
+﻿# Java 实施子任务清单
 
 由 [22 个工作包](TASKS.md) 拆为 **88 个可验收子任务**。按前置条件认领，子任务有实际证据才记为完成。每个工作包的进度与测试结论统一写入 [进度台账](PROGRESS.md)。Q 编号见 [测试计划](TEST-PLAN.md)，开发要求见 [Java 开发指令](JAVA-DEVELOPMENT-INSTRUCTIONS.md)。
 
@@ -99,16 +99,16 @@
 | API-10.01 | 实现邮箱配置、凭据加密、SMTP/IMAP 试连 | Q-17 | 后端已完成（J13）：`email_accounts`（SMTP/IMAP 状态分别可诊断：CONNECTED/FAILED/AUTH_FAILED/TLS_ERROR/UNTESTED）+ J10 凭据边界加密（scope=smtp/imap，明文只写）+ MailProbeService 真实协议试连；响应/日志无明文凭据 |
 | API-10.02 | 实现模板版本、变量校验及内容预览 | Q-18、Q-32 | 后端已完成（J13）：`email_templates` + `email_template_versions` 不可变版本账本（改模板必出新版本）；渲染缺值 missing 阻断、未知路径 unknown 仅告警；预览指纹 SHA-256 |
 | API-10.03 | 实现单封和批次预检、不可变审批快照、失效条件 | Q-18、Q-19 | 后端已完成（J13）：`email_previews`（含 expires_at）+ `email_approvals` 不可变快照（批准人/指纹/载荷）；改账号/模板/内容/收件对象后旧 previewId 指纹失配 → 409 STATE_CONFLICT，须重新预览并批准；`approved=false` → 422 fieldErrors[].field="approved" |
-| API-10.04 | 接入 Vue 写信弹窗、账号设置、确认和错误态 | Q-17、Q-18、Q-33 | 后端契约就绪（J13）：信封形状经集成测试对齐；未批准/废弃审批被后端拒绝且 fieldErrors 可驱动 Chrome 字段错误；Vue 页面适配待前端任务 |
+| API-10.04 | 接入 Vue 写信弹窗、账号设置、确认和错误态 | Q-17、Q-18、Q-33 | 已完成（J13 后端契约 + J15 Vue 适配）：写信弹窗、账号设置、预览/预检/审批与错误态在真实 Chrome 实测通过（F3 Compose 全链路）；公司选择器雪花 ID 精度问题一并修复 |
 
 ## API-11 发送作业与 Campaign
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-11.01 | 实现发信受理、计划、限额与抢占 | Q-09、Q-18、Q-19 | 待开始 |
-| API-11.02 | 实现 Campaign 明细、按人审批、暂停/恢复/取消 | Q-18、Q-19 | 待开始 |
-| API-11.03 | 实现 SMTP 结果、UNKNOWN 核对、重试边界和审计 | Q-20 | 待开始 |
-| API-11.04 | 接入 Vue 作业、Campaign 与投递标签，验证测试邮箱链路 | Q-18～Q-20、Q-33 | 待开始 |
+| API-11.01 | 实现发信受理、计划、限额与抢占 | Q-09、Q-18、Q-19 | 已完成（J15） |
+| API-11.02 | 实现 Campaign 明细、按人审批、暂停/恢复/取消 | Q-18、Q-19 | 已完成（J15） |
+| API-11.03 | 实现 SMTP 结果、UNKNOWN 核对、重试边界和审计 | Q-20 | 已完成（J15） |
+| API-11.04 | 接入 Vue 作业、Campaign 与投递标签，验证测试邮箱链路 | Q-18～Q-20、Q-33 | 已完成（J15，Chrome F3/F5/F6 实测） |
 
 ## API-12 IMAP、回复和抑制
 

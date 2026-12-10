@@ -93,7 +93,7 @@ public class EmailTemplateService {
         appendVersion(ownerId, template, List.of("initial"));
         log.info("邮件模板已创建 owner={} id={} name={} version=1", ownerId, template.getId(),
                 template.getTemplateName());
-        return new TemplateSaveResult(template.getId(), 1, List.of("initial"), true);
+        return new TemplateSaveResult(String.valueOf(template.getId()), 1, List.of("initial"), true);
     }
 
     /**
@@ -120,9 +120,9 @@ public class EmailTemplateService {
             appendVersion(ownerId, refreshed, changed);
             log.info("邮件模板已更新 owner={} id={} version={} changed={}",
                     ownerId, id, refreshed.getVersion(), changed);
-            return new TemplateSaveResult(refreshed.getId(), refreshed.getVersion(), changed, contentChanged);
+            return new TemplateSaveResult(String.valueOf(refreshed.getId()), refreshed.getVersion(), changed, contentChanged);
         }
-        return new TemplateSaveResult(template.getId(), template.getVersion(), List.of(), false);
+        return new TemplateSaveResult(String.valueOf(template.getId()), template.getVersion(), List.of(), false);
     }
 
     /** 删除：被发送作业引用时改为禁用（deleted=false, disabled=true）。 */
@@ -297,7 +297,7 @@ public class EmailTemplateService {
                 })
                 .toList();
         return new EmailTemplateView(
-                template.getId(), template.getTemplateName(), template.getCategory(),
+                String.valueOf(template.getId()), template.getTemplateName(), template.getCategory(),
                 template.getLanguage(), template.getSubject(), template.getBody(),
                 extractVariables(template.getSubject(), template.getBody()),
                 template.getEnabled(), template.getUsageCount(), template.getVersion(),
