@@ -149,6 +149,18 @@ public interface CompanyMapper extends BaseMapper<Company> {
     @Select("SELECT * FROM companies WHERE id = #{id} AND owner_id = #{ownerId}")
     Company findById(@Param("ownerId") Long ownerId, @Param("id") Long id);
 
+    /**
+     * 批量按域名读取（J20 海关导入：按 importer_domain 一次性解析公司关联，禁 N+1）。
+     *
+     * <p>只返回 domain 命中的行；调用方按 domain 建索引。域名比较用精确等值
+     * （导入时已归一化：去协议、去 www、小写）。
+     */
+    @Select("<script>" +
+            "SELECT * FROM companies WHERE owner_id = #{ownerId} AND domain IN " +
+            "<foreach collection='domains' item='d' open='(' separator=',' close=')'>#{d}</foreach>" +
+            "</script>")
+    List<Company> findByDomains(@Param("ownerId") Long ownerId, @Param("domains") List<String> domains);
+
     /** 归一化名称占用查询（原始记录导入时的疑似重复检测）。 */
     @Select("SELECT id FROM companies WHERE owner_id = #{ownerId} AND normalized_name = #{normalizedName} LIMIT 1")
     Long findNormalizedNameHolder(@Param("ownerId") Long ownerId, @Param("normalizedName") String normalizedName);

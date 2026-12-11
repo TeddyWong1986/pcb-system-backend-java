@@ -164,11 +164,20 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("backup_jobs", "checksum")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("17\t")
                 && entry.contains("backup jobs"));
+        // V18（J20）：海关交易记录（未知金额可空、来源记录去重、批次幂等键）。
+        assertThat(tableExists("trade_records")).isTrue();
+        assertThat(columnExists("trade_records", "source_record_id")).isTrue();
+        assertThat(columnExists("trade_records", "quantity_unit")).isTrue();
+        assertThat(columnExists("trade_records", "currency")).isTrue();
+        assertThat(columnExists("trade_records", "company_id")).isTrue();
+        assertThat(columnExists("import_batches", "idempotency_key")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("18\t")
+                && entry.contains("customs trade records"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(17);
+        assertThat(migrationHistory()).hasSize(18);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

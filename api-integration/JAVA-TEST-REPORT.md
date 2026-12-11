@@ -1320,3 +1320,69 @@ Vue（新增 12 例，总数 445 → 457）：
 - 镜像 digest 为占位（`sha256:PLACEHOLDER`），发布前由 CI 替换为真实 digest。
 - `pcb-infra` 命名空间（PostgreSQL/Redis/Kafka）由环境提供，本清单不含基础设施资源。
 - J14（API-12 IMAP 收件/回复/抑制）仍未执行。
+
+## J20 海关交易记录（API-09.01～09.04）（2026-12-11）
+
+**范围**：V18 迁移、交易预检/导入、列表/详情/公司关联、公司交易 Tab、Vue 导出与公司详情雪花 ID 修复。
+**环境**：Temurin 21.0.13.1、Maven Wrapper 3.9.9、PostgreSQL 16.10（127.0.0.1:55432）、Redis 5.0.14.1、系统 Chrome（Playwright）。
+
+### 自动化结果
+
+| 套件 | 用例数 | 关键断言 | 结果 |
+| --- | --- | --- | --- |
+| `TradeEndpointIntegrationTest` | 11 | 预检只读且逐行给原因；未知值保持 NULL；批次账本 4 行；同键重放同 batch、同键异体 409；同来源记录换键记 SKIPPED；两线程并发同记录仅 1 行；分页/筛选/stats 同口径；`size=100000`→422 `PAGE_SIZE_EXCEEDED`；未知排序→422 `UNSUPPORTED_SORT`；关联证据必填/未知公司 422/归档 409/重复 409/未关联再解锁 409；跨 Owner 404；公司 Tab 分币种汇总、父公司 404 | 11/11 通过 |
+| `TradeQueryBudgetTest` | 3 | 1/20/100 行列表 SELECT 恒 3；公司 Tab 恒 6 | 3/3 通过 |
+| `FlywayMigrationPostgresTest` | 1（扩充） | V18 `trade_records`/`import_batches.idempotency_key` 存在，hasSize 18 | 通过 |
+| `.\mvnw.cmd -B -o verify` | **271** | 全量回归 | **BUILD SUCCESS，Failures 0** |
+
+### 真实数据对账（pcb_j20_e2e）
+
+| 项 | 实测 | 说明 |
+| --- | --- | --- |
+| `trade_records` 行数 | 525 | 5 轮真实 Chrome 导入 × 105 行 |
+| `import_batches` | 5 | `imported` 合计 525，与行数一致 |
+| `import_batch_rows` | 500 CREATED + 25 LINKED | 逐行账本与导入结果一致 |
+| `source_record_id` 重复 | 0 | `uk_trade_records_source` 生效 |
+| 未知值 | 15/105 每批金额为空、数量为空保持 NULL | 未以 0 冒充 |
+| 币种 | USD、EUR 分列 | `valueByCurrency` 不跨币种相加 |
+
+### 真实 Chrome 流程（tests/e2e-real/j20-trade.spec.ts）
+
+| 步骤 | 观察 |
+| --- | --- |
+| 预检 → 导入 105 行 | 对话框预检统计 105，导入后列表总数 = 基线 + 105 |
+| 分页 | 每页 10 行；翻至最后一页行数 = 余数 |
+| 导出 | CSV 数据行 = 列表总数（完整授权范围，列白名单+BOM+公式转义） |
+| 人工关联 | 选择公司 + 证据必填；抽屉历史显示「Linked to #…」与原因 |
+| 深链接 | 雪花 ID `2131448903029665794` 详情可打开（修复前 `Number()` 截断末位 → 404） |
+| 公司交易 Tab | 5 行域名自动关联 + 1 行人工关联 = 6 行 |
+| 请求证据 | 交易相关请求均带 `X-Request-Id` |
+| Q-33 | 1280/1024/768/390 无横向滚动；axe critical+serious = 0 |
+
+### 供方接通程度（Q-27）
+
+| 维度 | 状态 |
+| --- | --- |
+| 配置态 | 无外部海关数据供应商凭据/端点（未签合同，故不配置假凭据） |
+| 实际连接态 | 未连接任何外部海关供应商 API |
+| 验证态 | 以客户授权 CSV 样本 + 脱敏仿真样本对账（字段/单位/币种/未知值/去重） |
+| 结论 | 当前为「授权样本导入」能力；真实供方接入需商务合同与凭据后再验 |
+
+### 发现并修复的缺陷
+
+| 缺陷 | 影响 | 修复 |
+| --- | --- | --- |
+| `TradeImportPreviewDto` 声明了 `previewRows` 但无字段 | 无法编译 | 移除多余属性，对齐 Vue `TradeImportPreview` |
+| 交易页导出 `size=100000` | API 422，导出不可用且可能被误读为全量 | 改为按 100 分页取全量 |
+| `CompanyDetailView` 用 `Number(route.params.id)` | 雪花 ID 精度丢失，公司详情/交易 Tab 404 | 保持字符串 ID，正则校验，API 参数放宽为 `number \| string` |
+
+### Vue 检查
+
+- `npm run typecheck` 退出 0；`npm run build` 退出 0。
+- `npm test`：4 个文件 7 例失败（email-t12/t13、followup-t14、settings-t18）。已用 `git stash` 移除本次改动后复跑，失败完全一致 → 既有环境/日期依赖问题，非 J20 引入。
+
+### 遗留
+
+- J14（IMAP 收件/回复/抑制）仍未执行。
+- 外部海关供应商直连、授权合同、>10 万行量级压测待 M4 商务确认。
+- 交易导出为前端分页循环；服务端 `tradeRecords` 导出数据集未注册。
