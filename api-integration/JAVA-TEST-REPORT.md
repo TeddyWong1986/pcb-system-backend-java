@@ -1206,3 +1206,51 @@ Vue（新增 12 例，总数 445 → 457）：
 - `followup_rules` 删除历史仅记录启停与删除；规则编辑历史（字段级 diff）未做，Vue mock 同口径。
 - Vue 侧 J16 适配（跟进页/规则页/历史页对平铺契约的适配）在 `front-vue` 工作区，需随该仓库单独提交。
 
+## J17 核心 Dashboard、通知与指标对账（API-14.02～14.03）（2026-12-10）
+
+### 环境
+
+- Temurin 21.0.13.1（`E:\AICache\jdk\jdk-21.0.13.1+2`，每条命令先设 `$env:JAVA_HOME` 并前置 PATH）、Maven Wrapper 3.9.9（enforcer 拦 PATH 上的 Maven 要求用 `mvnw.cmd`）。
+- 真实 PostgreSQL 16（`127.0.0.1:55432`，`E:\AICache\postgres\pgsql`，data16 实例，trust 认证）：`PCB_TEST_POSTGRES_URL=jdbc:postgresql://127.0.0.1:55432/postgres`、`PCB_TEST_POSTGRES_USER=postgres`、`PCB_TEST_POSTGRES_PASSWORD=pcb`。
+
+### 交付物
+
+- 指标口径冻结（`DashboardService.definitions()`，返回 metricCode → 描述）：`emailsSent`=窗口内已尝试投递（`status NOT IN ('QUEUED','SENDING','BLOCKED','PAUSED','CANCELLED')`，即 ACCEPTED/FAILED/UNKNOWN 计）、`emailsDelivered`=**null**（SMTP 250 仅表示受理，≠ delivered）、`emailsReplied`=窗口内收件（`received_at` 在窗口内）、`pendingReplies`=UNHANDLED 快照、`delta`=窗口末−窗口初（无窗口初为 null）。
+- 跟进三桶（`FollowupTaskMapper.dashboardBuckets`）：`today=[from,to)`、`overdue=[0,from)`、`next7=[to,next7End)`，均 `state IN ('open','paused')`，边界按 Owner 时区今日 0 点；`dashboardBucketRows` 返回分桶行（`bucket` 列 CASE 打标），overdue 列表服务层倒序。
+- `DashboardMapper` 新增六查询：`emailsSentSince`、`emailsRepliedSince`、`unhandledReplies`、`recentCompanyEvents`、`recentEmailEvents`（ACCEPTED→`email`，其余 stop）、`recentInboxEvents`。
+- `DashboardFeedController`（新文件）：`GET /api/v1/activities`（与 DashboardController 共享 `/api/v1/dashboard` 前缀，类级 `@RequestMapping("/api/v1/dashboard")` + 方法级 `/activities`）、`GET /api/v1/notifications`。
+- `DashboardService` 实现：`followupStats`（三桶计数+任务明细）、`activities`（公司/邮件/回复三类事件按时间倒序合并，截 8）、`notifications`（`PENDING_REPLIES` 未处理回复 + `OVERDUE_FOLLOWUPS` 逾期跟进，`route` 指向 `/followup/overdue`）。
+
+### 完成标准执行结果
+
+- **F1 卡片与明细对齐**：`overviewCountsEmailMetricsFromSendJobsAndInbox` 固定数据对账——sent=ACCEPTED+FAILED（UNCOUNTED/QUEUED 不计）、replied 仅窗口内收件、pendingReplies=UNHANDLED 快照、delta=末−初、definitions 含 emailsSent/pendingReplies 且 delivered 为 null；`followupStatsBucketsTasksAndReconcilesWithSql` 三桶计数与任务明细同 `FILTER (WHERE state IN ('open','paused'))` SQL 一致，overdue 列表倒序。
+- **空分母与未知状态**：`overviewOnEmptyDatasetReturnsFrozenNulls` 保持冻结 null 口径；`followupStatsReturnsEmptyBucketsWithoutTasks` 三桶为空数组、counts 全 0；EMAIL_SENT 无 ACCEPTED 锚点时 `next=null`。
+- **稳定查询次数**：`overviewKeepsFixedQueryBudgetWithEmailMs`——overview 固定 4 条 SQL（selectCount 计数），followup-stats 固定 2 条（buckets+rows），无 N+1。
+- **未认证**：`feedEndpointsRequireAuthentication`——`/api/v1/activities`、`/api/v1/notifications` 无令牌 401。
+- **通知**：`notificationsSurfacePendingRepliesAndOverdueFollowups`——UNHANDLED 收件 → `PENDING_REPLIES` 带 count 与 route；逾期任务 → `OVERDUE_FOLLOWUPS`；空 owner 返回空数组。
+- **活动**：`activitiesMergeCompanyEmailAndReplyEvents`——公司创建（company.created）、邮件受理（email）、收件（reply）三类按时间倒序合并，≤8 条。
+
+### 验证命令
+
+| 命令 | 环境 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| `mvnw.cmd -B verify`（全量） | `PCB_TEST_POSTGRES_URL=jdbc:postgresql://127.0.0.1:55432/postgres`，Temurin 21.0.13.1 | **BUILD SUCCESS，Tests run: 250, Failures: 0, Errors: 0, Skipped: 0** | J16 243 → J17 **+7 例**（`DashboardEndpointIntegrationTest` 22 例含 J17 新增 7）；`DashboardEndpointIntegrationTest` 22/22、`FollowupFlowIntegrationTest` 6/6 |
+| Q-23 SQL 对账 | 真实 PG，固定数据 | emailsSent/replied/pendingReplies/跟进三桶全部与手写 SQL 一致 | 见完成标准 F1 |
+| Q-31 查询预算 | `overviewKeepsFixedQueryBudgetWithEmailMs` | overview 4 条、followup-stats 2 条固定 | selectCount 计数器断言 |
+
+### 首跑失败与修复
+
+| 轮次 | 失败 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| SQL 轮 | `column c.grade does not exist` | `dashboardBucketRows` 误写 `c.grade`，真实列为 `lead_grade` | 改 `c.lead_grade AS leadGrade` |
+| 构造器轮 | TaskRow 构造器 22 参 vs 21 列 | bucket 列误塞进共享 `TaskRow`，`findPage` 等其他查询列数不匹配 | 恢复 TaskRow 21 参；新建 `DashboardTaskRow`（22 参含 bucket）专供 `dashboardBucketRows` |
+| seed 轮 | email_send_jobs owner_id NOT NULL 违例 | seed SQL 漏 owner_id 列 | 补 `owner_id` 参数 |
+| seed 轮 | email_approvals 无 account_id、fingerprint 需 `^[0-9a-f]{64}$`；email_inbox_messages 无 account_id/linked_at；contacts 无 state 列 | 测试 seed 与 V11/V4 真实 schema 不符 | seed SQL 全部按真实 schema 重写；`SEED_FINGERPRINT` 固定 64 位十六进制 |
+| 清理轮 | contacts 外键违例（email_send_jobs 引用） | `@BeforeEach` 删 contacts 时 email_send_jobs/email_inbox_messages 仍引用 | 先删 email_send_jobs、email_inbox_messages 再删 contacts；seedContactIdFor 邮箱按 contactId 唯一化 |
+
+### 遗留
+
+- **J14（API-12 IMAP 收件/回复/抑制）未执行**：`emailsReplied`/`pendingReplies` 当前依赖 `email_inbox_messages` 表（V11 建表，J14 负责 IMAP 真实回信写入）；真实 IMAP 链路待 J14。
+- Chrome F1 真实数据联调（Dashboard 卡片与明细对齐）待前端批次（后端信封与口径已就绪）。
+- `activities` 合并上限 8 条与 Vue mock 口径一致；`notifications` 暂无已读/已处理状态端点（收件箱处理端点在 J14）。
+

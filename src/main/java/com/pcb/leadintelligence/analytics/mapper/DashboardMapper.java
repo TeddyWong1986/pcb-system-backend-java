@@ -117,4 +117,69 @@ public interface DashboardMapper {
             LIMIT 8
             """)
     List<Map<String, Object>> recentCompanyEvents(@Param("ownerId") Long ownerId);
+
+    /**
+     * J17 邮件侧计数（冻结口径）：{@code sent} = 已尝试投递（ACCEPTED/FAILED/UNKNOWN），
+     * {@code accepted} = ACCEPTED，{@code failed} = FAILED，{@code unknown} = UNKNOWN。
+     * QUEUED/SENDING/BLOCKED/PAUSED/CANCELLED 不是尝试，不计入（EMAIL-FLOW §5 三分法）。
+     */
+    @Select("""
+            SELECT
+              COUNT(*) FILTER (WHERE status IN ('ACCEPTED','FAILED','UNKNOWN')
+                                 AND created_at >= #{from} AND created_at < #{to}) AS sent,
+              COUNT(*) FILTER (WHERE status IN ('ACCEPTED','FAILED','UNKNOWN')
+                                 AND created_at >= #{prevFrom} AND created_at < #{from}) AS sent_prev,
+              COUNT(*) FILTER (WHERE status = 'ACCEPTED'
+                                 AND created_at >= #{from} AND created_at < #{to}) AS accepted,
+              COUNT(*) FILTER (WHERE status = 'FAILED'
+                                 AND created_at >= #{from} AND created_at < #{to}) AS failed,
+              COUNT(*) FILTER (WHERE status = 'UNKNOWN'
+                                 AND created_at >= #{from} AND created_at < #{to}) AS unknown
+            FROM email_send_jobs
+            WHERE owner_id = #{ownerId}
+            """)
+    Map<String, Object> emailOverviewCounts(@Param("ownerId") Long ownerId,
+                                             @Param("from") OffsetDateTime from,
+                                             @Param("to") OffsetDateTime to,
+                                             @Param("prevFrom") OffsetDateTime prevFrom);
+
+    /**
+     * J17 入站回复计数：{@code replied} = 窗口内收到，{@code unhandled} = 当前未处理快照
+     * （不限时间，与预检「未处理回复」口径一致）。
+     */
+    @Select("""
+            SELECT
+              COUNT(*) FILTER (WHERE received_at >= #{from} AND received_at < #{to}) AS replied,
+              COUNT(*) FILTER (WHERE received_at >= #{prevFrom} AND received_at < #{from}) AS replied_prev,
+              COUNT(*) FILTER (WHERE status = 'UNHANDLED') AS unhandled
+            FROM email_inbox_messages
+            WHERE owner_id = #{ownerId}
+            """)
+    Map<String, Object> inboxOverviewCounts(@Param("ownerId") Long ownerId,
+                                              @Param("from") OffsetDateTime from,
+                                              @Param("to") OffsetDateTime to,
+                                              @Param("prevFrom") OffsetDateTime prevFrom);
+
+    /** J17 活动流：最近 8 条已尝试投递的出站邮件（join 公司名，occurred_at 为 epoch 毫秒）。 */
+    @Select("""
+            SELECT j.id, j.subject, j.status, COALESCE(c.company_name, 'Unknown company') AS company_name,
+                   CAST(EXTRACT(EPOCH FROM j.created_at) * 1000 AS BIGINT) AS occurred_at
+              FROM email_send_jobs j
+              LEFT JOIN companies c ON c.id = j.company_id AND c.owner_id = j.owner_id
+             WHERE j.owner_id = #{ownerId} AND j.status IN ('ACCEPTED', 'FAILED', 'UNKNOWN')
+             ORDER BY j.created_at DESC, j.id DESC
+             LIMIT 8
+            """)
+    List<Map<String, Object>> recentEmailEvents(@Param("ownerId") Long ownerId);
+
+    /** J17 活动流：最近 8 条入站回复（occurred_at 为 epoch 毫秒）。 */
+    @Select("""
+            SELECT m.id, m.subject, m.from_email,
+                   CAST(EXTRACT(EPOCH FROM m.received_at) * 1000 AS BIGINT) AS occurred_at
+              FROM email_inbox_messages m
+             WHERE m.owner_id = #{ownerId}
+             ORDER BY m.received_at DESC, m.id DESC
+             LIMIT 8
+            """)
+    List<Map<String, Object>> recentInboxEvents(@Param("ownerId") Long ownerId);
 }

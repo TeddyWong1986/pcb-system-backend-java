@@ -1,4 +1,4 @@
-﻿# PCB Lead Intelligence Java 后端开发任务书
+# PCB Lead Intelligence Java 后端开发任务书
 
 适用于 `E:\pcb-system\backend-java`。参考 [Vue 任务书](../../ui/VUE-IMPLEMENTATION-TASKS.md) 的启动指令、全局规则、任务完成标准和 T20 回归方法。J 编号用于下达开发任务，`API-xx.yy` 用于统计子任务，Q 编号用于验收。
 
@@ -428,8 +428,8 @@
 
 **完成标准**
 
-- [ ] F1 及相关下钻通过，卡片与明细可从真实数据对齐，空分母和未知投递状态正确。
-- [ ] 关键报表具备稳定查询次数和执行计划。
+- [x] F1 及相关下钻通过，卡片与明细可从真实数据对齐，空分母和未知投递状态正确。（J17 已完成：固定数据 SQL 对账 7 例全绿，证据见 [Java 测试报告](JAVA-TEST-REPORT.md) J17 节）
+- [x] 关键报表具备稳定查询次数和执行计划。（overview 固定 4 条 SQL、followup-stats 固定 2 条，selectCount 计数验证）
 
 **验证** Maven verify、实际 PostgreSQL 对账、Chrome F1 及错误/重试状态。Q-23、Q-31、Q-33。
 

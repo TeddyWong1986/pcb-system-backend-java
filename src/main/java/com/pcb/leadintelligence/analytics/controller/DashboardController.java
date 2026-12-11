@@ -1,12 +1,10 @@
 package com.pcb.leadintelligence.analytics.controller;
 
-import com.pcb.leadintelligence.analytics.dto.DashboardDtos.Activity;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.ConversionStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.CountryStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.FollowupStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.GradeStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.LeadsTrend;
-import com.pcb.leadintelligence.analytics.dto.DashboardDtos.NotificationItem;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.Overview;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.PendingReplies;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.SourceStats;
@@ -19,8 +17,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 /**
  * Dashboard 只读聚合端点（J08，契约 §4.4 D1～D10）。
@@ -87,31 +83,19 @@ public class DashboardController {
         return ApiResponse.success(dashboardService.conversion(authenticatedOwner.requireOwnerId()));
     }
 
-    /** D7 空壳：{@code GET /dashboard/followup-stats}。 */
+    /** D7：{@code GET /dashboard/followup-stats}（J17 真实聚合）。 */
     @GetMapping("/followup-stats")
-    @Operation(summary = "Follow-up stats (M3) — returns empty shell in M1")
+    @Operation(summary = "Follow-up stats — today / overdue / next-7 buckets")
     public ApiResponse<FollowupStats> followupStats() {
-        return ApiResponse.success(dashboardService.followupStats());
+        return ApiResponse.success(
+                dashboardService.followupStats(authenticatedOwner.requireOwnerId()));
     }
 
-    /** D8：{@code GET /dashboard/pending-replies}。 */
+    /** D8：{@code GET /dashboard/pending-replies}（J17 真实计数）。 */
     @GetMapping("/pending-replies")
-    @Operation(summary = "Pending inbound replies (M2) — returns zero in M1")
+    @Operation(summary = "Unhandled inbound replies (current snapshot)")
     public ApiResponse<PendingReplies> pendingReplies() {
-        return ApiResponse.success(dashboardService.pendingReplies());
-    }
-
-    /** D9：{@code GET /activities}。 */
-    @GetMapping("/activities")
-    @Operation(summary = "Recent activity feed")
-    public ApiResponse<List<Activity>> activities() {
-        return ApiResponse.success(dashboardService.activities(authenticatedOwner.requireOwnerId()));
-    }
-
-    /** D10：{@code GET /notifications}。 */
-    @GetMapping("/notifications")
-    @Operation(summary = "Notification items (M1: sources-unusable only when sources fail)")
-    public ApiResponse<List<NotificationItem>> notifications() {
-        return ApiResponse.success(List.of());
+        return ApiResponse.success(
+                dashboardService.pendingReplies(authenticatedOwner.requireOwnerId()));
     }
 }

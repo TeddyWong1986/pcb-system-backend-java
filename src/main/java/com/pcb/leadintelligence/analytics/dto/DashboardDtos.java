@@ -69,10 +69,16 @@ public final class DashboardDtos {
                                   String mapping, String cohort) {
     }
 
-    /** D7 空壳：{@code GET /dashboard/followup-stats}（任务跟进在 M3 落地）。 */
-    public record FollowupStats(List<Map<String, Object>> today, List<Map<String, Object>> overdue,
-                                 List<Map<String, Object>> next7,
-                                 Map<String, Long> counts) {
+    /** D7：{@code GET /dashboard/followup-stats} 的任务行（J17 真实聚合，与 Mock 口径一致）。 */
+    public record DashboardFollowupTask(long id, long companyId, String companyName, String contact,
+                                        String type, long dueAt, String grade,
+                                        String countryCode) {
+    }
+
+    /** D7：{@code GET /dashboard/followup-stats}（J17 起为真实聚合，不再是空壳）。 */
+    public record FollowupStats(List<DashboardFollowupTask> today, List<DashboardFollowupTask> overdue,
+                                List<DashboardFollowupTask> next7,
+                                Map<String, Long> counts) {
     }
 
     /** D8：{@code GET /dashboard/pending-replies}。 */
@@ -84,7 +90,7 @@ public final class DashboardDtos {
     }
 
     /** D10 通知项。 */
-    public record NotificationItem(String id, String kind, long count, String title,
+    public record NotificationItem(long id, String kind, long count, String title,
                                    String sub, String route, String tone) {
     }
 }

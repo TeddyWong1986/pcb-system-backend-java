@@ -69,7 +69,7 @@ class DashboardEndpointIntegrationTest {
     private static final String CSRF_VALUE = "test-csrf-token-value-0123456789";
 
     /** overview 的业务 SELECT 数（公司计数 + 联系人计数），与行数无关。 */
-    private static final int OVERVIEW_SELECTS = 2;
+    private static final int OVERVIEW_SELECTS = 4; // Q-31：companies + contacts + emails + inbox，恒 4 条 SELECT
 
     static final AtomicInteger selectCount = new AtomicInteger();
 
@@ -120,6 +120,9 @@ class DashboardEndpointIntegrationTest {
 
     @BeforeEach
     void resetState() {
+        // email_send_jobs / email_inbox_messages 先删（引用 contacts），再删 contacts。
+        jdbcTemplate.update("DELETE FROM email_send_jobs");
+        jdbcTemplate.update("DELETE FROM email_inbox_messages");
         companySourceMapper.delete(null);
         contactMapper.delete(null);
         auditEventMapper.delete(null);
@@ -291,24 +294,26 @@ class DashboardEndpointIntegrationTest {
     // ------------------------------------------------------------ D7/D8/D10
 
     @Test
-    void followupStatsIsEmptyShellInM1() throws Exception {
+    void followupStatsReturnsEmptyBucketsWithoutTasks() throws Exception {
         JsonNode data = data(getDashboard("/api/v1/dashboard/followup-stats", login()));
         assertThat(data.path("today").isArray()).isTrue();
         assertThat(data.path("overdue").isArray()).isTrue();
         assertThat(data.path("next7").isArray()).isTrue();
         assertThat(data.path("counts").path("today").asLong()).isZero();
-        assertThat(data.path("counts").path("overDue").asLong()).isZero();
+        assertThat(data.path("counts").path("overdue").asLong()).isZero();
         assertThat(data.path("counts").path("next7").asLong()).isZero();
     }
 
     @Test
-    void pendingRepliesIsZeroInM1() throws Exception {
+    void pendingRepliesCountZeroWithoutInbox() throws Exception {
         assertThat(data(getDashboard("/api/v1/dashboard/pending-replies", login())).path("count").asLong()).isZero();
     }
 
     @Test
-    void notificationsIsEmptyInM1() throws Exception {
-        assertThat(data(getDashboard("/api/v1/dashboard/notifications", login())).size()).isZero();
+    void notificationsEmptyWhenNothingPending() throws Exception {
+        assertThat(json(mockMvc.perform(get("/api/v1/notifications")
+                .header("Authorization", "Bearer " + login()))
+                .andExpect(status().isOk()).andReturn()).path("data").size()).isZero();
     }
 
     // ------------------------------------------------------------ D9 activities
@@ -318,7 +323,7 @@ class DashboardEndpointIntegrationTest {
         String token = login();
         createCompany(token, "https://activity.example", "Activity Co");
 
-        JsonNode data = data(getDashboard("/api/v1/dashboard/activities", token));
+        JsonNode data = data(getDashboard("/api/v1/activities", token));
 
         assertThat(data.size()).isEqualTo(1);
         assertThat(data.get(0).path("type").asText()).isEqualTo("company");
@@ -352,6 +357,172 @@ class DashboardEndpointIntegrationTest {
             assertThat(overview.totalCompanies()).isEqualTo(scale);
             assertThat(selects).isEqualTo(OVERVIEW_SELECTS);
         }
+    }
+
+    // ------------------------------------------------------------ J17 real metrics
+
+    @Test
+    void overviewCountsEmailMetricsFromSendJobsAndInbox() throws Exception {
+        long ownerId = seedOwner();
+        long companyId = seedCompanyId(ownerId, "Mail Co", "DE", "A", "CONTACTED",
+                OffsetDateTime.now(ZoneOffset.UTC), false);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        seedSendJob(ownerId, companyId, "ACCEPTED", now);
+        seedSendJob(ownerId, companyId, "FAILED", now);
+        seedSendJob(ownerId, companyId, "UNKNOWN", now);
+        seedSendJob(ownerId, companyId, "QUEUED", now); // not attempted — excluded
+        seedInbox(ownerId, "in-window-unhandled@example.invalid", "UNHANDLED", now);
+        seedInbox(ownerId, "in-window-handled@example.invalid", "HANDLED", now);
+        seedInbox(ownerId, "old-unhandled@example.invalid", "UNHANDLED",
+                now.minusDays(10)); // outside window, still pending
+
+        String token = login();
+        JsonNode data = data(getDashboard("/api/v1/dashboard/overview?days=7", token));
+        assertThat(data.path("emailsSent").asInt()).isEqualTo(3);
+        assertThat(data.path("emailsSentDelta").isNull()).isTrue(); // prev window empty
+        assertThat(data.path("emailsAccepted").asInt()).isEqualTo(1);
+        assertThat(data.path("emailsFailed").asInt()).isEqualTo(2); // FAILED + UNKNOWN
+        assertThat(data.path("emailsReplied").asInt()).isEqualTo(2); // received in window
+        assertThat(data.path("pendingReplies").asInt()).isEqualTo(2); // snapshot
+        assertThat(data.path("definitions").has("emailsSent")).isTrue();
+        assertThat(data.path("definitions").has("pendingReplies")).isTrue();
+
+        // 固定数据 SQL 对账：sent 口径 = 已尝试投递（ACCEPTED/FAILED/UNKNOWN）。
+        Integer sqlSent = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM email_send_jobs
+                 WHERE owner_id = ? AND status IN ('ACCEPTED', 'FAILED', 'UNKNOWN')
+                   AND created_at >= now() - interval '7 days'
+                """, Integer.class, ownerId);
+        assertThat(data.path("emailsSent").asInt()).isEqualTo(sqlSent);
+    }
+
+    @Test
+    void followupStatsBucketsTasksAndReconcilesWithSql() throws Exception {
+        long ownerId = seedOwner();
+        long companyId = seedCompanyId(ownerId, "Followup Co", "DE", "B", "NEW",
+                OffsetDateTime.now(ZoneOffset.UTC), false);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime today0 = now.toLocalDate().atStartOfDay(ZoneOffset.UTC).toOffsetDateTime();
+        seedFollowupTask(ownerId, companyId, "open", today0.plusHours(10)); // today
+        seedFollowupTask(ownerId, companyId, "open", today0.minusDays(2)); // overdue
+        seedFollowupTask(ownerId, companyId, "open", today0.plusDays(3)); // next7
+        seedFollowupTask(ownerId, companyId, "paused", today0.plusDays(5)); // next7
+        seedFollowupTask(ownerId, companyId, "open", today0.plusDays(10)); // outside next7
+        seedFollowupTask(ownerId, companyId, "completed", today0.minusDays(1)); // excluded
+
+        String token = login();
+        JsonNode data = data(getDashboard("/api/v1/dashboard/followup-stats", token));
+        assertThat(data.path("counts").path("today").asInt()).isEqualTo(1);
+        assertThat(data.path("counts").path("overdue").asInt()).isEqualTo(1);
+        assertThat(data.path("counts").path("next7").asInt()).isEqualTo(2);
+        assertThat(data.path("today").get(0).path("companyName").asText()).isEqualTo("Followup Co");
+        assertThat(data.path("today").get(0).path("dueAt").asLong()).isGreaterThan(0L);
+        assertThat(data.path("today").get(0).path("type").asText()).isEqualTo("EMAIL");
+        assertThat(data.path("overdue").get(0).path("grade").asText()).isEqualTo("B");
+
+        // 固定数据 SQL 对账：today 桶 = open/paused 且 [today0, today0+1d)。
+        Integer sqlToday = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM followup_tasks
+                 WHERE owner_id = ? AND state IN ('open', 'paused')
+                   AND due_at >= ? AND due_at < ?
+                """, Integer.class, ownerId, today0, today0.plusDays(1));
+        assertThat(data.path("counts").path("today").asInt()).isEqualTo(sqlToday);
+    }
+
+    @Test
+    void pendingRepliesEndpointReconcilesWithUnhandledSnapshot() throws Exception {
+        long ownerId = seedOwner();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        seedInbox(ownerId, "one@example.invalid", "UNHANDLED", now);
+        seedInbox(ownerId, "two@example.invalid", "HANDLED", now);
+
+        String token = login();
+        JsonNode data = data(mockMvc.perform(get("/api/v1/dashboard/pending-replies")
+                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(data.path("count").asInt()).isEqualTo(1);
+
+        Integer sql = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM email_inbox_messages WHERE owner_id = ? AND status = 'UNHANDLED'",
+                Integer.class, ownerId);
+        assertThat(data.path("count").asInt()).isEqualTo(sql);
+    }
+
+    @Test
+    void activitiesMergeCompanyEmailAndReplyEvents() throws Exception {
+        long ownerId = seedOwner();
+        String token = login();
+        createCompany(token, "https://act.example", "Activity Co"); // company.created audit
+        long companyId = jdbcTemplate.queryForObject(
+                "SELECT id FROM companies WHERE owner_id = ? AND company_name = 'Activity Co'",
+                Long.class, ownerId);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        seedSendJob(ownerId, companyId, "ACCEPTED", now);
+        seedInbox(ownerId, "reply@example.invalid", "UNHANDLED", now);
+
+        JsonNode data = json(mockMvc.perform(get("/api/v1/activities")
+                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn()).path("data");
+        assertThat(data.isArray()).isTrue();
+        List<String> types = new java.util.ArrayList<>();
+        data.forEach(node -> types.add(node.path("type").asText()));
+        assertThat(types).contains("company", "email", "reply");
+        for (int i = 1; i < data.size(); i++) {
+            assertThat(data.get(i - 1).path("at").asLong() >= data.get(i).path("at").asLong())
+                    .isTrue(); // 按时间倒序
+        }
+        assertThat(data.size()).isLessThanOrEqualTo(8);
+    }
+
+    @Test
+    void notificationsSurfacePendingRepliesAndOverdueFollowups() throws Exception {
+        long ownerId = seedOwner();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        seedInbox(ownerId, "pending@example.invalid", "UNHANDLED", now);
+        long companyId = seedCompanyId(ownerId, "Overdue Co", "DE", "C", "NEW",
+                OffsetDateTime.now(ZoneOffset.UTC), false);
+        OffsetDateTime today0 = now.toLocalDate().atStartOfDay(ZoneOffset.UTC).toOffsetDateTime();
+        seedFollowupTask(ownerId, companyId, "open", today0.minusDays(1)); // overdue
+
+        String token = login();
+        JsonNode data = json(mockMvc.perform(get("/api/v1/notifications")
+                .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn()).path("data");
+        List<String> kinds = new java.util.ArrayList<>();
+        data.forEach(node -> kinds.add(node.path("kind").asText()));
+        assertThat(kinds).contains("PENDING_REPLIES", "OVERDUE_FOLLOWUPS");
+        data.forEach(node -> assertThat(node.path("route").asText()).isNotBlank());
+
+        // 无待办时返回空数组。
+        seedOwnerOf("owner-dashboard-clean@example.invalid");
+        JsonNode empty = json(mockMvc.perform(get("/api/v1/notifications")
+                .header("Authorization", "Bearer " + loginFor("owner-dashboard-clean@example.invalid")))
+                .andExpect(status().isOk()).andReturn()).path("data");
+        assertThat(empty.isArray()).isTrue();
+        assertThat(empty.size()).isEqualTo(0);
+    }
+
+    @Test
+    void overviewKeepsFixedQueryBudgetWithEmailMetrics() {
+        long ownerId = seedOwner();
+        long companyId = seedCompanyId(ownerId, "Budget Co", "DE", "A", "NEW",
+                OffsetDateTime.now(ZoneOffset.UTC), false);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        seedSendJob(ownerId, companyId, "ACCEPTED", now);
+        seedInbox(ownerId, "budget@example.invalid", "UNHANDLED", now);
+
+        int before = selectCount.get();
+        dashboardService.overview(ownerId, 7);
+        // Q-31：companies + contacts + emails + inbox，恒 4 条业务 SELECT，与行数无关。
+        assertThat(selectCount.get() - before).isEqualTo(4);
+    }
+
+    @Test
+    void feedEndpointsRequireAuthentication() throws Exception {
+        assertThat(mockMvc.perform(get("/api/v1/activities"))
+                .andReturn().getResponse().getStatus()).isEqualTo(401);
+        assertThat(mockMvc.perform(get("/api/v1/notifications"))
+                .andReturn().getResponse().getStatus()).isEqualTo(401);
     }
 
     // ------------------------------------------------------------ helpers
@@ -392,12 +563,17 @@ class DashboardEndpointIntegrationTest {
         return id;
     }
 
+    private long seedCompanyId(long ownerId, String name, String country, String grade,
+                               String status, OffsetDateTime createdAt, boolean archived) {
+        return seedCompany(ownerId, name, country, grade, status, createdAt, archived, "WEBSITE");
+    }
+
     private void seedCompany(long ownerId, String name, String country, String grade,
                              String status, OffsetDateTime createdAt, boolean archived) {
         seedCompany(ownerId, name, country, grade, status, createdAt, archived, "WEBSITE");
     }
 
-    private void seedCompany(long ownerId, String name, String country, String grade,
+    private long seedCompany(long ownerId, String name, String country, String grade,
                              String status, OffsetDateTime createdAt, boolean archived,
                              String source) {
         Company company = new Company();
@@ -418,6 +594,97 @@ class DashboardEndpointIntegrationTest {
             company.setArchivedAt(createdAt);
         }
         companyMapper.insert(company);
+        return company.getId();
+    }
+
+    private static final String SEED_FINGERPRINT =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    private long seedSendJob(long ownerId, long companyId, String status, OffsetDateTime createdAt) {
+        long accountId = seedEmailAccount(ownerId, "dashboard-send@example.invalid");
+        long approvalId = seedEmailApproval(ownerId);
+        long contactId = seedContactIdFor(ownerId, companyId);
+        jdbcTemplate.update("""
+                INSERT INTO email_send_jobs (id, owner_id, account_id, company_id, contact_id, to_email,
+                                             subject, body, approval_id, fingerprint, idempotency_key,
+                                             status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'Seed subject', 'Seed body', ?, ?, ?, ?, ?)
+                """, IdWorker.getId(), ownerId, accountId, companyId, contactId,
+                companyId + "@example.invalid", approvalId, SEED_FINGERPRINT,
+                "seed-" + IdWorker.getId(), status, createdAt);
+        return contactId;
+    }
+
+    private long seedEmailAccount(long ownerId, String address) {
+        long id = IdWorker.getId();
+        jdbcTemplate.update("""
+                INSERT INTO email_accounts (id, owner_id, account_name, email_address, auth_type,
+                                            smtp_host, smtp_port, smtp_security, smtp_username,
+                                            daily_limit, enabled, sent_today, queued, smtp_status,
+                                            imap_status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'App password', 'smtp.example.invalid', 587, 'STARTTLS',
+                        ?, 50, TRUE, 0, 0, 'NOT_TESTED', 'NOT_TESTED', ?, ?)
+                """, id, ownerId, "dashboard-account-" + id, address, address, createdAt(), createdAt());
+        return id;
+    }
+
+    private long seedEmailApproval(long ownerId) {
+        long id = IdWorker.getId();
+        jdbcTemplate.update("""
+                INSERT INTO email_approvals (id, owner_id, approver_id, fingerprint,
+                                             snapshot, expires_at, created_at)
+                VALUES (?, ?, ?, ?, '{}'::jsonb, ?, ?)
+                """, id, ownerId, ownerId, SEED_FINGERPRINT, createdAt(), createdAt());
+        return id;
+    }
+
+    private long seedContactIdFor(long ownerId, long companyId) {
+        long contactId = IdWorker.getId();
+        jdbcTemplate.update("""
+                INSERT INTO contacts (id, owner_id, company_id, full_name, email, source,
+                                      version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'WEBSITE', 0, ?, ?)
+                """, contactId, ownerId, companyId, "Seed Contact " + contactId,
+                contactId + "@example.invalid", createdAt(), createdAt());
+        return contactId;
+    }
+
+    private void seedInbox(long ownerId, String fromEmail, String status, OffsetDateTime receivedAt) {
+        jdbcTemplate.update("""
+                INSERT INTO email_inbox_messages (id, owner_id, message_id, from_email,
+                                                  subject, received_at, status)
+                VALUES (?, ?, ?, ?, 'Re: seed', ?, ?)
+                """, IdWorker.getId(), ownerId, fromEmail.toLowerCase(), fromEmail,
+                receivedAt, status);
+    }
+
+    private void seedFollowupTask(long ownerId, long companyId, String state, OffsetDateTime dueAt) {
+        jdbcTemplate.update("""
+                INSERT INTO followup_tasks (id, owner_id, company_id, kind, due_at, state, note,
+                                            version, created_at, updated_at)
+                VALUES (?, ?, ?, 'EMAIL', ?, ?, NULL, 0, ?, ?)
+                """, IdWorker.getId(), ownerId, companyId, dueAt, state, createdAt(), createdAt());
+    }
+
+    private long seedOwnerOf(String email) {
+        OwnerAccount account = new OwnerAccount();
+        long id = IdWorker.getId();
+        account.setId(id);
+        account.setOwnerId(id);
+        account.setEmail(email);
+        account.setNormalizedEmail(email);
+        account.setDisplayName("owner-dashboard-" + email.hashCode());
+        account.setPasswordHash(passwordEncoder.encode(OWNER_PASSWORD));
+        account.setRole(OwnerAccount.ROLE_OWNER);
+        account.setState(OwnerAccount.STATE_ACTIVE);
+        account.setCreatedAt(createdAt());
+        account.setUpdatedAt(createdAt());
+        accountMapper.insert(account);
+        return id;
+    }
+
+    private OffsetDateTime createdAt() {
+        return OffsetDateTime.now(ZoneOffset.UTC);
     }
 
     private void createContact(long ownerId, String companyName) throws Exception {
@@ -436,11 +703,15 @@ class DashboardEndpointIntegrationTest {
     }
 
     private String login() throws Exception {
+        return loginFor(OWNER_EMAIL);
+    }
+
+    private String loginFor(String email) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .cookie(new jakarta.servlet.http.Cookie("pcb_csrf", CSRF_VALUE))
                         .header("X-CSRF-Token", CSRF_VALUE)
-                        .content("{\"email\":\"" + OWNER_EMAIL + "\",\"password\":\"" + OWNER_PASSWORD + "\"}"))
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + OWNER_PASSWORD + "\"}"))
                 .andReturn();
         return json(result).path("data").path("accessToken").asText();
     }

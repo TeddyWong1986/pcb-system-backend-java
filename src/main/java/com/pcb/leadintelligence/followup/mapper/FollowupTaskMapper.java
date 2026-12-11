@@ -145,6 +145,53 @@ public interface FollowupTaskMapper extends BaseMapper<FollowupTask> {
                    @Param("completedTo") OffsetDateTime completedTo,
                    @Param("completedFromToday") OffsetDateTime completedFromToday);
 
+    /**
+     * Dashboard 跟进统计（J17）：三个桶与 Mock 口径一致——
+     * today=[from, to)、overdue=[0, from)、next7=[to, next7End)（不含今日）。
+     */
+    @Select("""
+            SELECT COUNT(*) FILTER (WHERE state IN ('open', 'paused')
+                                      AND due_at >= #{from} AND due_at < #{to}) AS today,
+                   COUNT(*) FILTER (WHERE state IN ('open', 'paused')
+                                      AND due_at < #{from}) AS overdue,
+                   COUNT(*) FILTER (WHERE state IN ('open', 'paused')
+                                      AND due_at >= #{to} AND due_at < #{next7End}) AS next7
+              FROM followup_tasks
+             WHERE owner_id = #{ownerId}
+            """)
+    DashboardBucket dashboardBuckets(@Param("ownerId") long ownerId,
+                                     @Param("from") OffsetDateTime from,
+                                     @Param("to") OffsetDateTime to,
+                                     @Param("next7End") OffsetDateTime next7End);
+
+    /**
+     * J17 Dashboard 跟进行：open/paused 且 due_at &lt; next7End 的任务，附带桶标签
+     * （today / overdue / next7），按到期升序。overdue 列表倒序由服务层处理。
+     */
+    @Select("""
+            SELECT t.id, t.owner_id AS ownerId, t.company_id AS companyId,
+                   t.contact_id AS contactId, t.kind, t.rule_id AS ruleId, t.state,
+                   t.due_at AS dueAt, t.completed_at AS completedAt, t.outcome, t.note,
+                   t.stop_reason AS stopReason, t.stopped_at AS stoppedAt,
+                   t.created_at AS createdAt,
+                   c.company_name AS companyName, c.lead_grade AS leadGrade,
+                   c.country_code AS countryCode, c.state AS companyState,
+                   ct.full_name AS contactName, ct.email AS email,
+                   CASE WHEN t.due_at >= #{from} AND t.due_at < #{to} THEN 'today'
+                        WHEN t.due_at < #{from} THEN 'overdue'
+                        ELSE 'next7' END AS bucket
+              FROM followup_tasks t
+              LEFT JOIN companies c ON c.id = t.company_id AND c.owner_id = t.owner_id
+              LEFT JOIN contacts ct ON ct.id = t.contact_id AND ct.owner_id = t.owner_id
+             WHERE t.owner_id = #{ownerId} AND t.state IN ('open', 'paused')
+               AND t.due_at < #{next7End}
+             ORDER BY t.due_at, t.id
+            """)
+    List<DashboardTaskRow> dashboardBucketRows(@Param("ownerId") long ownerId,
+                                               @Param("from") OffsetDateTime from,
+                                               @Param("to") OffsetDateTime to,
+                                               @Param("next7End") OffsetDateTime next7End);
+
     /** å•è¡Œè¯»å–ï¼ˆå½’å±žé™å®šï¼‰ã€‚ */
     @Select("""
             SELECT t.id, t.owner_id, t.company_id, t.contact_id, t.kind, t.rule_id, t.state,
@@ -378,9 +425,22 @@ public interface FollowupTaskMapper extends BaseMapper<FollowupTask> {
                    String emailStatus) {
     }
 
+    /** Dashboard é‡è·Ÿè¡Œï¼ˆJ17ï¼‰ï¼šä¸Ž dashboardBucketRows æŽ§å‡ºåˆ—ä¸€ä¸€å°Œå…¨ï¼Œå¢€å…¥ bucket åˆ—ã€‚ */
+    record DashboardTaskRow(Long id, Long ownerId, Long companyId, Long contactId, String kind,
+                           Long ruleId, String state, OffsetDateTime dueAt, OffsetDateTime completedAt,
+                           String outcome, String note, String stopReason, OffsetDateTime stoppedAt,
+                           OffsetDateTime createdAt, String companyName, String leadGrade,
+                           String countryCode, String companyState, String contactName, String email,
+                           String bucket) {
+    }
+
     /** ç»Ÿè®¡è¡Œã€‚ */
     record StatsRow(long dueToday, long overdue, long next7, long completed7,
                     long completedToday, long paused, long open) {
+    }
+
+    /** Dashboard follow-up buckets (J17). */
+    record DashboardBucket(long today, long overdue, long next7) {
     }
 
     /** æ—¥åŽ†è¡Œã€‚ */

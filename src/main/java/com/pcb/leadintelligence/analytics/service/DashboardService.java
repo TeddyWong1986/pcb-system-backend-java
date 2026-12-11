@@ -4,11 +4,13 @@ import com.pcb.leadintelligence.analytics.dto.DashboardDtos.Activity;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.CountryStat;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.CountryStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.ConversionStats;
+import com.pcb.leadintelligence.analytics.dto.DashboardDtos.DashboardFollowupTask;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.FollowupStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.FunnelStage;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.GradeStat;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.GradeStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.LeadsTrend;
+import com.pcb.leadintelligence.analytics.dto.DashboardDtos.NotificationItem;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.Overview;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.PendingReplies;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.SourceStat;
@@ -16,6 +18,9 @@ import com.pcb.leadintelligence.analytics.dto.DashboardDtos.SourceStats;
 import com.pcb.leadintelligence.analytics.dto.DashboardDtos.TrendPoint;
 import com.pcb.leadintelligence.analytics.mapper.DashboardMapper;
 import com.pcb.leadintelligence.crm.domain.LeadEnums;
+import com.pcb.leadintelligence.email.mapper.EmailInboxMessageMapper;
+import com.pcb.leadintelligence.followup.mapper.FollowupTaskMapper;
+import com.pcb.leadintelligence.followup.mapper.FollowupTaskMapper.DashboardBucket;
 import com.pcb.leadintelligence.platform.error.BusinessException;
 import com.pcb.leadintelligence.platform.error.ErrorKey;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,6 +32,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,11 +70,19 @@ public class DashboardService {
 
     private final DashboardMapper dashboardMapper;
 
+    private final FollowupTaskMapper followupTaskMapper;
+
+    private final EmailInboxMessageMapper inboxMapper;
+
     private final ZoneId ownerZone;
 
     public DashboardService(DashboardMapper dashboardMapper,
+                            FollowupTaskMapper followupTaskMapper,
+                            EmailInboxMessageMapper inboxMapper,
                             @Value("${app.dashboard.owner-time-zone:UTC}") String ownerTimeZone) {
         this.dashboardMapper = dashboardMapper;
+        this.followupTaskMapper = followupTaskMapper;
+        this.inboxMapper = inboxMapper;
         this.ownerZone = ZoneId.of(ownerTimeZone);
     }
 
@@ -102,6 +116,10 @@ public class DashboardService {
                 ownerId, window.from(), window.to(), window.prevFrom());
         Map<String, Object> contacts = dashboardMapper.overviewContactCounts(
                 ownerId, window.from(), window.to(), window.prevFrom());
+        Map<String, Object> emails = dashboardMapper.emailOverviewCounts(
+                ownerId, window.from(), window.to(), window.prevFrom());
+        Map<String, Object> inbox = dashboardMapper.inboxOverviewCounts(
+                ownerId, window.from(), window.to(), window.prevFrom());
 
         long totalCompanies = longValue(companies, "total_companies");
         long newLeads = longValue(companies, "new_leads");
@@ -110,14 +128,28 @@ public class DashboardService {
         long totalContacts = longValue(contacts, "total_contacts");
         long contactsNew = longValue(contacts, "contacts_new");
 
+        // J17 冻结口径（EMAIL-FLOW §5 三分法）：
+        // sent = 已尝试投递（ACCEPTED/FAILED/UNKNOWN）；accepted = ACCEPTED；
+        // failed = FAILED + UNKNOWN（未知结果不得计入成功，也不得静默丢弃）；
+        // replied = 窗口内收到入站回复；pendingReplies = 当前未处理快照。
+        long emailsSent = longValue(emails, "sent");
+        long emailsSentPrev = longValue(emails, "sent_prev");
+        long emailsAccepted = longValue(emails, "accepted");
+        long emailsFailed = longValue(emails, "failed") + longValue(emails, "unknown");
+        long emailsReplied = longValue(inbox, "replied");
+        long emailsRepliedPrev = longValue(inbox, "replied_prev");
+        long pendingReplies = longValue(inbox, "unhandled");
+
         return new Overview(
                 days, window.from().toString(),
                 totalCompanies, pct(totalCompanies, totalCompanies - newLeads),
                 totalContacts, pct(totalContacts, totalContacts - contactsNew),
                 newLeads, pct(newLeads, newLeadsPrev),
                 qualifiedLeads, 0,
-                0, null, 0, 0, null, false,
-                0, null, 0,
+                (int) emailsSent, pct(emailsSent, emailsSentPrev),
+                (int) emailsAccepted, (int) emailsFailed, null, false,
+                (int) emailsReplied, pct(emailsReplied, emailsRepliedPrev),
+                (int) pendingReplies,
                 definitions());
     }
 
@@ -222,16 +254,38 @@ public class DashboardService {
                 "current snapshot of active companies (TBD-17)");
     }
 
-    /** D7 空壳：任务跟进在 M3 落地，M1 只交付结构。 */
-    public FollowupStats followupStats() {
+    /** J17：跟进统计三个桶（口径与 Mock 一致：today=[today0, today0+1d)、overdue=[0, today0)、
+     * next7=[today0+1d, today0+8d) 不含今日；overdue 列表按到期倒序输出，与 Mock 一致）。 */
+    @Transactional(readOnly = true)
+    public FollowupStats followupStats(Long ownerId) {
+        LocalDate today = LocalDate.now(ownerZone);
+        OffsetDateTime from = today.atStartOfDay(ownerZone).toOffsetDateTime();
+        OffsetDateTime to = from.plusDays(1);
+        OffsetDateTime next7End = to.plusDays(7);
+        DashboardBucket bucket = followupTaskMapper.dashboardBuckets(ownerId, from, to, next7End);
+        List<DashboardFollowupTask> todayTasks = new ArrayList<>();
+        List<DashboardFollowupTask> overdueTasks = new ArrayList<>();
+        List<DashboardFollowupTask> next7Tasks = new ArrayList<>();
+        for (FollowupTaskMapper.DashboardTaskRow row : followupTaskMapper.dashboardBucketRows(
+                ownerId, from, to, next7End)) {
+            DashboardFollowupTask task = toDashboardTask(row);
+            switch (bucketTag(row)) {
+                case "today" -> todayTasks.add(task);
+                case "overdue" -> overdueTasks.add(task);
+                default -> next7Tasks.add(task);
+            }
+        }
+        java.util.Collections.reverse(overdueTasks);
         return new FollowupStats(
-                List.of(), List.of(), List.of(),
-                Map.of("today", 0L, "overDue", 0L, "next7", 0L));
+                todayTasks, overdueTasks, next7Tasks,
+                Map.of("today", (long) todayTasks.size(),
+                        "overdue", (long) overdueTasks.size(),
+                        "next7", (long) next7Tasks.size()));
     }
 
-    /** D8：入站回复在 M2 落地，M1 恒 0。 */
-    public PendingReplies pendingReplies() {
-        return new PendingReplies(0);
+    /** J17：未处理回复 = email_inbox_messages.status = 'UNHANDLED' 快照计数。 */
+    public PendingReplies pendingReplies(Long ownerId) {
+        return new PendingReplies(inboxMapper.countUnhandled(ownerId));
     }
 
     @Transactional(readOnly = true)
@@ -258,7 +312,67 @@ public class DashboardService {
                     "company.archived".equals(action) ? "stop" : "company",
                     text, at, route));
         }
-        return list;
+        // J17：邮件侧活动（出站已尝试投递 + 入站回复），与 Mock 口径一致。
+        for (Map<String, Object> row : dashboardMapper.recentEmailEvents(ownerId)) {
+            String company = String.valueOf(row.get("company_name"));
+            String status = String.valueOf(row.get("status"));
+            long at = row.get("occurred_at") instanceof Number number
+                    ? number.longValue()
+                    : 0L;
+            if ("ACCEPTED".equals(status)) {
+                list.add(new Activity("email", "Email accepted by SMTP · " + company,
+                        at, "/email/sent"));
+            } else {
+                list.add(new Activity("stop", "Email send failed · " + company,
+                        at, "/email/sent"));
+            }
+        }
+        for (Map<String, Object> row : dashboardMapper.recentInboxEvents(ownerId)) {
+            String fromEmail = String.valueOf(row.get("from_email"));
+            long at = row.get("occurred_at") instanceof Number number
+                    ? number.longValue()
+                    : 0L;
+            list.add(new Activity("reply",
+                    "Reply received — pending manual handling · " + fromEmail,
+                    at, "/email/inbox"));
+        }
+        list.sort(Comparator.comparingLong(Activity::at).reversed());
+        return list.size() > 8 ? list.subList(0, 8) : list;
+    }
+
+    /** J17：头部通知（SOURCES_UNUSABLE 依赖 M2 来源能力表，M3 不交付；其余两类真实计数）。 */
+    @Transactional(readOnly = true)
+    public List<NotificationItem> notifications(Long ownerId) {
+        List<NotificationItem> items = new ArrayList<>();
+        long pending = Math.toIntExact(inboxMapper.countUnhandled(ownerId));
+        if (pending > 0) {
+            items.add(new NotificationItem(1, "PENDING_REPLIES", pending,
+                    pending + " unhandled reply" + (pending > 1 ? "s" : ""),
+                    "Email inbox", "/email/inbox", "warning"));
+        }
+        LocalDate today = LocalDate.now(ownerZone);
+        OffsetDateTime from = today.atStartOfDay(ownerZone).toOffsetDateTime();
+        DashboardBucket bucket = followupTaskMapper.dashboardBuckets(
+                ownerId, from, from.plusDays(1), from.plusDays(8));
+        if (bucket.overdue() > 0) {
+            items.add(new NotificationItem(2, "OVERDUE_FOLLOWUPS", bucket.overdue(),
+                    bucket.overdue() + " follow-up" + (bucket.overdue() > 1 ? "s" : "") + " overdue",
+                    "Follow-up", "/followup/overdue", "info"));
+        }
+        return items;
+    }
+
+    private static DashboardFollowupTask toDashboardTask(FollowupTaskMapper.DashboardTaskRow row) {
+        return new DashboardFollowupTask(
+                row.id(), row.companyId(), row.companyName(), row.contactName(),
+                row.kind(), row.dueAt() == null ? 0L
+                        : row.dueAt().toInstant().toEpochMilli(),
+                row.leadGrade(), row.countryCode());
+    }
+
+    /** dashboardBucketRows 的桶标签（today / overdue / next7）。 */
+    private static String bucketTag(FollowupTaskMapper.DashboardTaskRow row) {
+        return String.valueOf(row.bucket());
     }
 
     /** 已交付指标的 SQL 口径文字（§4.4 definitions 冻结要求）。 */
@@ -268,10 +382,11 @@ public class DashboardService {
         definitions.put("totalContacts", "count of contacts where archived_at IS NULL");
         definitions.put("newLeads", "companies created in [from, to), window anchored at owner-timezone midnight");
         definitions.put("qualifiedLeads", "lead_status in {QUALIFIED, INTERESTED, QUOTATION, SAMPLE, NEGOTIATION, WON}");
-        definitions.put("activeOpportunities", "not delivered in M1 — sales opportunities land in M3");
-        definitions.put("emailsSent", "not delivered in M1 — SMTP outbox lands in M2");
+        definitions.put("activeOpportunities", "not delivered in M3 — sales opportunities land in M4");
+        definitions.put("emailsSent", "email_send_jobs with status in {ACCEPTED, FAILED, UNKNOWN} created in [from, to) — attempted sends only; QUEUED/SENDING/BLOCKED/PAUSED/CANCELLED excluded");
         definitions.put("emailsDelivered", "SMTP ACCEPTED ≠ DELIVERED (EMAIL-FLOW §7) — null until reliable delivery events exist");
-        definitions.put("pendingReplies", "not delivered in M1 — inbound replies land in M2");
+        definitions.put("emailsReplied", "email_inbox_messages received in [from, to)");
+        definitions.put("pendingReplies", "email_inbox_messages with status UNHANDLED (current snapshot)");
         return definitions;
     }
 

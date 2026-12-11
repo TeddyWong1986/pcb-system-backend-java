@@ -133,8 +133,8 @@
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
 | API-14.01 | 实现 M1 数据库基本计数或确定 CRM 落地配置 | Q-10 | 已完成（J08：`analytics` 模块 `GET /api/v1/dashboard/overview?days=`，真实联调计数与 SQL 对账一致） |
-| API-14.02 | 冻结核心指标字典、归因、分母与时间边界 | Q-23 | 待开始 |
-| API-14.03 | 实现核心聚合、按范围查询和 SQL 对账 | Q-23、Q-31 | 待开始 |
+| API-14.02 | 冻结核心指标字典、归因、分母与时间边界 | Q-23 | 已完成（J17：`DashboardService.definitions()` 冻结口径——emailsSent=已尝试投递、emailsDelivered=null（ACCEPTED≠delivered）、emailsReplied=窗口内收件、pendingReplies=UNHANDLED 快照、delta=窗口末−窗口初、跟进三桶按 Owner 时区今日边界） |
+| API-14.03 | 实现核心聚合、按范围查询和 SQL 对账 | Q-23、Q-31 | 已完成（J17：`DashboardMapper` 六个新查询 + `FollowupTaskMapper.dashboardBuckets`/`dashboardBucketRows`；`DashboardService` 实现 followup-stats/activities/notifications + `DashboardFeedController`（/activities、/notifications）；`DashboardEndpointIntegrationTest` 新增 7 例固定数据 SQL 对账，verify 250/250） |
 | API-14.04 | 接入 Vue 图表/下钻，按已发布范围实现扩展分析 | Q-23、Q-33 | 待开始 |
 
 ## API-15 AI 工作台
