@@ -62,5 +62,5 @@ MyBatis-Plus 通过阻塞 JDBC 访问 PostgreSQL。已验证的 Owner ID 从 Spr
 
 - **探针**使用内部 Actuator liveness/readiness，startupProbe 为冷启动留预算。API readiness 依赖 PostgreSQL，可受理落库且等待 Outbox 投递时保留可用，Kafka 积压通过独立指标告警。Worker 分别暴露运行探针和 Kafka/数据库连接检查，并配置实际的健康服务端口。Ingress 只暴露业务入口。
 - **发布**先验证备份，再执行应用兼容的 expand 迁移，随后滚动发布 API、Worker 和 Web，做同源烟测及真实数据链路验证。停止 Worker 时暂停拉取并结束或接管租约。收缩迁移留在后续版本，确保上一版镜像和在途 Kafka 事件可继续处理。
-- **恢复**应用故障优先回退镜像和配置；数据库误变更使用已演练的恢复或向前修复方案。备份到独立存储并在隔离环境恢复，核验迁移版本、业务行数、权限及关键关联，记录实测 RPO/RTO。
+- **恢复**应用故障优先回退镜像和配置；数据库误变更使用已演练的恢复或向前修复方案。备份到独立存储并在隔离环境恢复，核验迁移版本、业务行数、权限及关键关联，记录实测 RPO/RTO。（J18 已交付：`POST /api/v1/backups` 受理作业 → `pg_dump -Fc` 生成自定义格式 dump + 文件 SHA-256；并发同 owner 竞争返回 409；保留策略 `retention-days` 清理过期作业。隔离恢复演练已在独立 PG 实例（55433）完成：迁移版本一致、company/contact/task/account 计数一致、open 任务与账号权限保留，**RPO=0、RTO 实测约 6s**，报告 `E:/AICache/pcb-backups/j18-drill/report.json`。差距：演练为单库逻辑恢复，未验证物理全量集群与生产网络路径）
 - **运维**以 `X-Request-Id` 和事件 `traceId` 关联日志。监控 HTTP 延迟、错误率、连接池、Outbox 最老积压、消费滞后、死信、发送 UNKNOWN、IMAP 断点和备份结果。日志屏蔽认证信息、密钥、完整邮件正文和联系人敏感数据。

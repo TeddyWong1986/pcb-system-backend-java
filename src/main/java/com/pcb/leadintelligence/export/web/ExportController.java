@@ -69,6 +69,17 @@ public class ExportController {
         return ApiResponse.success(exportService.exportJson(ownerId, dataset, filters));
     }
 
+    /**
+     * front-vue 适配器别名（{@code settingsApi.exportDataset} → {@code GET /exports/{dataset}}，
+     * baseURL=/api/v1）。与 {@code /datasets/{dataset}} 同一实现：列白名单、权限与审计不变。
+     */
+    @GetMapping("/{dataset}")
+    public ApiResponse<ExportResult> downloadVueAlias(AuthenticatedOwner owner,
+                                 @PathVariable String dataset,
+                                 @RequestParam Map<String, String> filters) {
+        return download(owner, dataset, filters);
+    }
+
     @Operation(summary = "流式导出数据集为 CSV 文件（UTF-8 BOM、公式防护、列白名单）")
     @GetMapping("/datasets/{dataset}/csv")
     public ResponseEntity<StreamingResponseBody> downloadCsv(

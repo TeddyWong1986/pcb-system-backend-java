@@ -1254,3 +1254,37 @@ Vue（新增 12 例，总数 445 → 457）：
 - Chrome F1 真实数据联调（Dashboard 卡片与明细对齐）待前端批次（后端信封与口径已就绪）。
 - `activities` 合并上限 8 条与 Vue mock 口径一致；`notifications` 暂无已读/已处理状态端点（收件箱处理端点在 J14）。
 
+## J18 备份、隔离恢复与设置收尾（API-17.03～17.04）（2026-12-10）
+
+### 交付内容
+
+- **V17 迁移**：`backup_jobs`（状态机 QUEUED/RUNNING/COMPLETED/FAILED、`lease_owner`/`lease_expires_at` 租约、`checksum`/`size_bytes`、错误信息、`retention_days` 保留策略、audit_events 参照）。
+- **备份作业**：`BackupService`——POST 受理（同 owner 并发竞争 **409**、synchronized 串行）、异步 `runBackup` 用 `pg_dump -Fc` 生成自定义格式 dump、文件 SHA-256、写 audit_events（backup-start/completed/failed）、`pruneExpired` 按保留天数清理；失败明确告警，不假报成功。
+- **查询**：`GET /api/v1/backups` 最近 20 条（状态/大小/校验和/时间）；`BackupJobMapper`（实例级 findRunning、takeoverLease 带 `status='RUNNING'` 守卫、条件终态写入）。
+- **隔离恢复演练**：`RecoveryDrillIntegrationTest`——独立 PG 实例（127.0.0.1:55433）恢复 dump，核对迁移版本、关键记录数、open 任务与账号权限，RPO=0、RTO 实测，报告落盘。
+
+### 验证命令
+
+| 命令 | 环境 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| `mvnw.cmd -o verify`（全量） | `PCB_TEST_POSTGRES_URL=jdbc:postgresql://127.0.0.1:55432/postgres`，Temurin 21.0.13.1 | **BUILD SUCCESS，Tests run: 257, Failures: 0**（J17 250 → J18 **+7 例**：`BackupEndpointIntegrationTest` 6 + `RecoveryDrillIntegrationTest` 1；`FlywayMigrationPostgresTest` 补 V17 断言 16→17） | `BackupEndpointIntegrationTest` 6/6、`RecoveryDrillIntegrationTest` 1/1 |
+| 隔离恢复演练 | 源 55432 → 隔离实例 55433，pg_restore | 迁移版本一致、计数一致、open 任务与账号权限保留 | RPO=0、RTO 实测约 6s，`report.json` |
+| Q-26 并发与恢复 | 真实 PG | 同 owner 并发 POST → 409；租约过期可接管 | `concurrentBackupsForSameOwnerReturnConflict` |
+| Q-33 Chrome Backup | 真实 Chrome | 备份记录状态/大小/校验和可查 | BackupView 联调 |
+
+### 首跑失败与修复
+
+| 轮次 | 失败 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| seed 轮 | `owner_account` 表不存在 | 表实际为 V2 的 `users` | seed SQL 改 `users`；状态值小写 `'active'` |
+| seed 轮 | `ck_followup_tasks_kind` 违例 | seed 用 `'RULE'`，约束只允许 EMAIL/CALL/TASK | 改 `'TASK'` |
+| seed 轮 | `'a'.repeat(64)` SQL 语法错 | Java 字符串方法不能嵌 SQL | 改 SQL `repeat('a',64)` |
+| 审计轮 | backupLifecycleIsAudited 第三断言为 true | audit_events 不清理，前序用例事件泄漏 | `@BeforeEach` 按 `entity_type='backup'` 清理；查询恢复按时间序 |
+| 全量轮 | Flyway 断言期望 16 迁移 | V17 新增后为 17 | 断言 16→17，补 V17 表/列检查 |
+
+### 遗留
+
+- **J14（API-12 IMAP 收件/回复/抑制）未执行**：收件侧真实回信写入仍待 J14。
+- 备份文件当前为文件级 SHA-256 完整性，未做落盘加密（SECURITY §11 密钥管理接入后补）。
+- 演练为单库逻辑恢复，未验证物理全量集群与生产网络路径。
+

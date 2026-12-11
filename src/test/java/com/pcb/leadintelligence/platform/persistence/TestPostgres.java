@@ -26,7 +26,8 @@ public final class TestPostgres {
             firstNonBlank(System.getenv("PCB_TEST_POSTGRES_PASSWORD"), System.getProperty("pcb.test.postgres.password"));
 
     static PostgreSQLContainer<?> container;
-    static String jdbcUrl;
+    /** 公开可见：跨包测试需要从 JDBC URL 解析 host/port（见 RecoveryDrillIntegrationTest）。 */
+    public static String jdbcUrl;
     static String username;
     static String password;
 

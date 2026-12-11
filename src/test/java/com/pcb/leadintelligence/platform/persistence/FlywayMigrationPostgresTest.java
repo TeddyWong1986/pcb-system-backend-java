@@ -158,11 +158,17 @@ class FlywayMigrationPostgresTest {
         assertThat(tableExists("followup_rule_history")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("16\t")
                 && entry.contains("followup rule history"));
+        // V17（J18）：备份作业（状态机 + 租约 + 保留策略）。
+        assertThat(tableExists("backup_jobs")).isTrue();
+        assertThat(columnExists("backup_jobs", "lease_owner")).isTrue();
+        assertThat(columnExists("backup_jobs", "checksum")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("17\t")
+                && entry.contains("backup jobs"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(16);
+        assertThat(migrationHistory()).hasSize(17);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

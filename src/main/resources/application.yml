@@ -162,6 +162,17 @@ app:
     title: PCB Lead Intelligence API
     version: 0.1.0
     description: 契约见 api-integration/API-CONTRACT.md 与 backend-java/contracts/openapi/
+  # 备份作业（API-17.03，J18）：
+  # enabled=false 时 POST /api/v1/backups 返回 503（恢复演练按部署配置执行）；
+  # schedule 为运维调度文案（实例级，不落 owner_settings）；target-dir 是 pg_dump 产物目录。
+  backup:
+    enabled: ${BACKUP_ENABLED:true}
+    target-dir: ${BACKUP_TARGET_DIR:E:/AICache/pcb-backups}
+    schedule: ${BACKUP_SCHEDULE:daily 02:00 UTC (ops scheduler)}
+    retention-days: ${BACKUP_RETENTION_DAYS:30}
+    pg-dump-path: ${BACKUP_PG_DUMP_PATH:pg_dump}
+    timeout-seconds: ${BACKUP_TIMEOUT_SECONDS:300}
+    lease-seconds: ${BACKUP_LEASE_SECONDS:30}
 
 info:
   app:
