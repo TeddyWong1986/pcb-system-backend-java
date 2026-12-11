@@ -43,7 +43,8 @@ public record SettingsView(
                         double temperature, int maxTokens, int maxDailyRuns,
                         String dataSharing, String promptVersion, AiTestResult lastTest) {}
 
-    @Schema(description = "AI 连接测试结果（status: CONNECTED/CONFIGURED/NOT_CONFIGURED）")
+    @Schema(description = "AI 连接测试结果（status: CONNECTED/AUTH_FAILED/TIMEOUT/UNREACHABLE/NOT_CONFIGURED；"
+            + "CONFIGURED 为 J10 旧值，仅历史记录可能出现）")
     public record AiTestResult(long at, String status, String message) {}
 
     @Schema(description = "设置历史条目")

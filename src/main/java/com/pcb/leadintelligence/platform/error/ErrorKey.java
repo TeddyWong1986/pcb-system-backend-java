@@ -37,6 +37,26 @@ public enum ErrorKey {
     RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS),
 
     /**
+     * AI 未配置：供应商为 NONE、缺少外发所需 baseUrl/model，或没有可用凭据。
+     *
+     * <p>J21 按 {@code M1-CONTRACT-FREEZE.md} §9 CHG-02 新增。用 409 而不是 422：
+     * 请求本身合法，是「当前 Owner 的配置状态」不允许执行；客户端应引导到设置页而不是改请求体。
+     */
+    AI_NOT_CONFIGURED(HttpStatus.CONFLICT),
+
+    /**
+     * 供应商拒绝了凭据（HTTP 401/403）。与 {@link #AI_NOT_CONFIGURED} 区分：
+     * 配置齐全但密钥无效，换 key 才能恢复，重试没有意义。
+     */
+    AI_AUTH_FAILED(HttpStatus.BAD_GATEWAY),
+
+    /**
+     * 供应商连通但结果不可用：5xx、连接失败、响应不是约定 JSON、字段/枚举/证据校验失败。
+     * 与 {@link #AI_TIMEOUT} 区分：有响应但内容不可接受。
+     */
+    AI_UPSTREAM_ERROR(HttpStatus.BAD_GATEWAY),
+
+    /**
      * 部署层容量不足：数据库连接池取连接超时、拿不到事务连接、或语句超过
      * {@code default-statement-timeout}。
      *
@@ -48,6 +68,14 @@ public enum ErrorKey {
      * <p>枚举顺序与 {@code contracts/openapi/pcb-v1.yaml} 的 {@code ErrorKey.enum} 一致，按 HTTP 状态码升序。
      */
     SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE),
+
+    /**
+     * 供应商在配置的超时内没有响应（连接或读取超时）。
+     *
+     * <p>J21 按 CHG-02 新增。请求未产生业务副作用，可重试；运行台账保留
+     * {@code TIMEOUT} 失败记录与请求 ID，供人工判断是否再次发起。
+     */
+    AI_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT),
 
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR);
 

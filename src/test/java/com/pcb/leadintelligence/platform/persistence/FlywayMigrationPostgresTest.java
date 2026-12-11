@@ -173,11 +173,22 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("import_batches", "idempotency_key")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("18\t")
                 && entry.contains("customs trade records"));
+        // V19（J21）：AI 运行台账、分析/评分结果、邮件草稿；外发字段与失败键留痕。
+        assertThat(tableExists("ai_runs")).isTrue();
+        assertThat(tableExists("ai_analyses")).isTrue();
+        assertThat(tableExists("ai_drafts")).isTrue();
+        assertThat(columnExists("ai_runs", "request_id")).isTrue();
+        assertThat(columnExists("ai_runs", "error_key")).isTrue();
+        assertThat(columnExists("ai_runs", "shared_fields")).isTrue();
+        assertThat(columnExists("ai_analyses", "suggested_grade")).isTrue();
+        assertThat(columnExists("ai_drafts", "chinese_explanation")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("19\t")
+                && entry.contains("ai workspace"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(18);
+        assertThat(migrationHistory()).hasSize(19);
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

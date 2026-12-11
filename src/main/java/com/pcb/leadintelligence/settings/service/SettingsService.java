@@ -4,12 +4,15 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.pcb.leadintelligence.ai.provider.AiProviderConfig;
+import com.pcb.leadintelligence.ai.provider.AiProviderProbeService;
 import com.pcb.leadintelligence.settings.domain.OwnerSetting;
 import com.pcb.leadintelligence.settings.mapper.OwnerSettingMapper;
 import com.pcb.leadintelligence.settings.mapper.SettingsAuditMapper;
 import com.pcb.leadintelligence.settings.web.dto.SettingsView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -38,15 +41,21 @@ public class SettingsService {
     private final SettingsAuditMapper auditMapper;
     private final CredentialVaultService vaultService;
     private final ObjectMapper objectMapper;
+    private final AiProviderProbeService providerProbeService;
+    private final String dashboardTimeZone;
 
     public SettingsService(OwnerSettingMapper ownerSettingMapper,
                            SettingsAuditMapper auditMapper,
                            CredentialVaultService vaultService,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           AiProviderProbeService providerProbeService,
+                           @Value("${app.dashboard.owner-time-zone:UTC}") String dashboardTimeZone) {
         this.ownerSettingMapper = ownerSettingMapper;
         this.auditMapper = auditMapper;
         this.vaultService = vaultService;
         this.objectMapper = objectMapper;
+        this.providerProbeService = providerProbeService;
+        this.dashboardTimeZone = dashboardTimeZone;
     }
 
     /** 读取设置；首次读取按节默认值建行（幂等，uk 保证单 owner 单行）。 */
@@ -108,6 +117,7 @@ public class SettingsService {
                                AiPatch patch, long expectedVersion) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("provider", patch.provider());
+        node.put("aiEnabled", !"NONE".equals(patch.provider()));
         if (patch.baseUrl() != null) {
             node.put("baseUrl", patch.baseUrl());
         }
@@ -150,51 +160,89 @@ public class SettingsService {
     }
 
     /**
-     * AI 连接测试（POST /settings/ai/test）。
+     * AI 连接测试（{@code POST /settings/ai/test}，J21 起为**真实探测**）。
      *
-     * <p>J10 只回答「能力就绪度」：未配置（provider=NONE 或未存 key）→ NOT_CONFIGURED；
-     * 已配置 → CONFIGURED（真实外部连通性测试在 AI 任务接入真实供应商时实现，这里不做
-     * 出站网络调用）。结果写入 {@code ai.lastTest}（显示元数据，不参与乐观锁）。
+     * <p>状态区分：{@code NOT_CONFIGURED}（供应商/地址/密钥/模型缺失）、{@code CONNECTED}
+     * （供应商接受了这次最小请求）、{@code AUTH_FAILED}（401/403，换密钥才能恢复）、
+     * {@code TIMEOUT}（超出读取超时）、{@code UNREACHABLE}（DNS/连接/5xx/坏响应）。
+     * 结果写入 {@code ai.lastTest}（显示元数据，不参与乐观锁），审计只记状态，不记凭据。
      */
     public SettingsView.AiTestResult testAi(Long ownerId, Long actorId, String requestId) {
         OwnerSetting setting = loadOrCreate(ownerId);
-        JsonNode ai = setting.getAi();
-        String provider = ai.has("provider") ? ai.get("provider").asText("NONE") : "NONE";
-        boolean keyReady = vaultService.isConfigured(ownerId, CredentialVaultService.SCOPE_AI,
-                CredentialVaultService.REFERENCE_API_KEY);
-        String status;
-        String message;
-        if ("NONE".equals(provider) || !keyReady) {
-            status = "NOT_CONFIGURED";
-            message = "AI 未配置：请选择供应商并保存 API Key（凭据加密存储，只写）";
-        } else {
-            status = "CONFIGURED";
-            message = "AI 已配置（真实连通性测试随 AI 任务接入供应商时实现）";
-        }
+        AiProviderProbeService.ProbeResult probe = providerProbeService.probe(buildRuntimeConfig(setting, ownerId));
         SettingsView.AiTestResult result =
-                new SettingsView.AiTestResult(Instant.now().toEpochMilli(), status, message);
-        ObjectNode aiNode = ((ObjectNode) ai.deepCopy());
+                new SettingsView.AiTestResult(Instant.now().toEpochMilli(), probe.status(), probe.message());
+        ObjectNode aiNode = ((ObjectNode) setting.getAi().deepCopy());
         aiNode.set("lastTest", objectMapper.valueToTree(result));
         ownerSettingMapper.updateAi(ownerId, toJson(aiNode));
         recordAudit(ownerId, actorId, requestId, "settings-ai-test", "ai-test",
                 List.of("lastTest"), null, null, 0L);
-        log.info("AI 连接测试 ownerId={} status={}（无出站调用）", ownerId, status);
+        log.info("AI 连接测试 ownerId={} status={}（无凭据/无 prompt 日志）", ownerId, probe.status());
         return result;
+    }
+
+    /** AI 调用所需的运行时配置；凭据在这里解密，调用方用完即弃，不得缓存。 */
+    public AiProviderConfig runtimeConfig(Long ownerId) {
+        return buildRuntimeConfig(loadOrCreate(ownerId), ownerId);
+    }
+
+    /** 是否具备发起 AI 调用的条件（仿真供应商免凭据）。 */
+    public boolean aiReadyForCalls(Long ownerId) {
+        AiProviderConfig config = runtimeConfig(ownerId);
+        return config.isDemo() || config.isExternallyCallable();
+    }
+
+    /** Owner 时区（AI 每日额度按本地零点切分）；未设置时回落到 Dashboard 的部署时区。 */
+    public String ownerTimeZone(Long ownerId) {
+        JsonNode followup = loadOrCreate(ownerId).getFollowup();
+        JsonNode hours = followup != null && followup.has("workingHours") ? followup.get("workingHours") : null;
+        String timeZone = hours != null && hours.has("timezone") && !hours.get("timezone").isNull()
+                ? hours.get("timezone").asText() : null;
+        return timeZone == null || timeZone.isBlank() ? dashboardTimeZone : timeZone;
     }
 
     /** 能力状态：enabled=Owner 显式开启，available=供应商与凭据就绪。 */
     public List<SettingsView.CapabilityState> capabilityStates(Long ownerId) {
         OwnerSetting setting = loadOrCreate(ownerId);
-        boolean aiEnabled = isEnabled(setting.getAi(), "aiEnabled");
-        String provider = text(setting.getAi(), "provider", "NONE");
+        JsonNode ai = setting.getAi();
+        boolean aiEnabled = isEnabled(ai, "aiEnabled");
+        String provider = text(ai, "provider", "NONE");
+        String baseUrl = text(ai, "baseUrl", null);
+        String model = text(ai, "model", null);
         boolean apiKeyReady = vaultService.isConfigured(ownerId, CredentialVaultService.SCOPE_AI,
                 CredentialVaultService.REFERENCE_API_KEY);
-        boolean available = !"NONE".equals(provider) && apiKeyReady;
+        boolean demo = "DEMO_FIXTURE".equals(provider);
+        boolean externallyComplete = !"NONE".equals(provider) && !demo && apiKeyReady
+                && baseUrl != null && !baseUrl.isBlank() && model != null && !model.isBlank();
+        boolean available = demo || externallyComplete;
+        String state;
+        if ("NONE".equals(provider)) {
+            state = "disabled";
+        } else if (available) {
+            state = "ready";
+        } else if (!apiKeyReady && !demo) {
+            state = "needs-credential";
+        } else {
+            state = "needs-provider";
+        }
         List<SettingsView.CapabilityState> states = new ArrayList<>();
-        states.add(new SettingsView.CapabilityState(
-                "ai", available ? "ready" : (apiKeyReady ? "needs-provider" : "disabled"),
-                aiEnabled, available));
+        states.add(new SettingsView.CapabilityState("ai", state, aiEnabled, available));
         return states;
+    }
+
+    private AiProviderConfig buildRuntimeConfig(OwnerSetting setting, Long ownerId) {
+        JsonNode ai = setting.getAi();
+        String provider = text(ai, "provider", "NONE");
+        String baseUrl = text(ai, "baseUrl", null);
+        String model = text(ai, "model", null);
+        double temperature = ai != null && ai.has("temperature") ? ai.get("temperature").asDouble() : 0.2;
+        int maxTokens = text(ai, "maxTokens", 1024);
+        // 仿真供应商不需要密钥；外部供应商才解密（凭据只为构请求头存在于内存）。
+        String apiKey = "DEMO_FIXTURE".equals(provider) || "NONE".equals(provider)
+                ? null
+                : vaultService.reveal(ownerId, CredentialVaultService.SCOPE_AI,
+                CredentialVaultService.REFERENCE_API_KEY);
+        return new AiProviderConfig(provider, baseUrl, apiKey, model, temperature, maxTokens);
     }
 
     /** 组装完整视图（GET /settings 与保存响应共用）。 */
@@ -252,6 +300,12 @@ public class SettingsService {
                 bool(node, "requireApprovalTemplates", true),
                 bool(node, "requireApprovalAI", true),
                 APPROVAL_LOCKED_REASON);
+    }
+
+    /** AI 设置节视图（供 AI 工作台元信息复用；凭据只含脱敏 hint）。 */
+    public SettingsView.AiView aiView(Long ownerId) {
+        OwnerSetting setting = loadOrCreate(ownerId);
+        return toAiView(ownerId, setting.getAi());
     }
 
     private SettingsView.AiView toAiView(Long ownerId, JsonNode node) {

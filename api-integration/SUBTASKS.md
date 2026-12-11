@@ -141,10 +141,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-15.01 | 落实供应商授权、外发字段、开关和额度策略 | Q-24、Q-27 | 待开始 |
-| API-15.02 | 实现异步分析、评分、结果结构与证据校验 | Q-24 | 待开始 |
-| API-15.03 | 实现人工应用、邮件草稿、历史和审批衔接 | Q-18、Q-24 | 待开始 |
-| API-15.04 | 接入 Vue 四类工具及不可用/可重试表现 | Q-24、Q-33 | 待开始 |
+| API-15.01 | 落实供应商授权、外发字段、开关和额度策略 | Q-24、Q-27 | 已完成：`POST /settings/ai/test` 真实探测（CONNECTED/AUTH_FAILED/TIMEOUT/UNREACHABLE/NOT_CONFIGURED）；凭据 AES 加密 + 掩码 hint；`app.ai` 超时/响应上限/SSRF；外发字段白名单；`429 RATE_LIMITED` + `scope=AI_DAILY_RUNS`。证据：`AiWorkspaceIntegrationTest` 6/6、`SettingsEndpointIntegrationTest` |
+| API-15.02 | 实现异步分析、评分、结果结构与证据校验 | Q-24 | 已完成：`ai_runs` 台账先落 RUNNING（独立事务），成功/失败收尾；分析/评分结构校验、证据引用校验、未知因子 null 不计权重；同步返回（202 长任务迁移保留）。证据：`AiWorkspaceIntegrationTest`、`V19__ai_workspace.sql` |
+| API-15.03 | 实现人工应用、邮件草稿、历史和审批衔接 | Q-18、Q-24 | 已完成：`apply-grade` 需 `confirmed=true` + 30 天有效期 + 审计 `ai.grade-applied`；草稿落 `ai_drafts` 并带中文说明/依据/警告，发送仍走 J13/J15 审批；`/ai/runs` 暴露失败键与请求 ID。证据：`AiWorkspaceIntegrationTest` |
+| API-15.04 | 接入 Vue 四类工具及不可用/可重试表现 | Q-24、Q-33 | 已完成：四个 AI 页面走真实 `/ai/**`；设置页状态标签区分密钥被拒/超时/无法连接；额度与未配置错误经统一错误封套展示。证据：Chrome 自检（见 `JAVA-TEST-REPORT.md` J21 段） |
 
 ## API-16 商机、RFQ 与报价
 

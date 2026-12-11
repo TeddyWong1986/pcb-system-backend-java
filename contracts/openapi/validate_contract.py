@@ -39,7 +39,11 @@ EXPECTED_ERROR_KEYS = [
     "UNSUPPORTED_SORT",
     "UNSUPPORTED_FILTER",
     "RATE_LIMITED",
+    "AI_NOT_CONFIGURED",
+    "AI_AUTH_FAILED",
+    "AI_UPSTREAM_ERROR",
     "SERVICE_UNAVAILABLE",
+    "AI_TIMEOUT",
     "INTERNAL_ERROR",
 ]
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")

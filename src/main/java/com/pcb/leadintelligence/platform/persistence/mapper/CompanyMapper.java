@@ -104,6 +104,22 @@ public interface CompanyMapper extends BaseMapper<Company> {
     long countArchived(@Param("ownerId") Long ownerId);
 
     /**
+     * 写入 AI 评分（J21）：只更新分数，不动等级——等级只能由 {@code apply-grade} 人工确认后写入。
+     *
+     * <p>不带版本条件：评分是派生值，不是用户编辑。并发编辑公司时不应因为「刚跑了一次 AI」
+     * 而让用户的保存失败；反过来，评分结果也不会覆盖用户正在编辑的字段。
+     */
+    @Update("UPDATE companies SET lead_score = #{score}, updated_at = now() " +
+            "WHERE id = #{id} AND owner_id = #{ownerId}")
+    int updateLeadScore(@Param("id") Long id, @Param("ownerId") Long ownerId, @Param("score") int score);
+
+    /** 人工应用 AI 建议等级（J21）：同时落等级与当次分数，并递增版本号。 */
+    @Update("UPDATE companies SET lead_grade = #{grade}, lead_score = #{score}, version = version + 1," +
+            " updated_at = now() WHERE id = #{id} AND owner_id = #{ownerId}")
+    int updateLeadGrade(@Param("id") Long id, @Param("ownerId") Long ownerId,
+                        @Param("grade") String grade, @Param("score") int score);
+
+    /**
      * 乐观锁更新（部分列）。返回受影响行数：0 = 版本冲突或不存在（调用方再区分）。
      *
      * @param updates SET 子句，已由服务层按白名单生成（只含允许列）

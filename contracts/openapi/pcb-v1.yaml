@@ -1833,8 +1833,11 @@ components:
     ErrorKey:
       type: string
       description: |
-        M1 冻结的 21 个错误键，顺序与 ErrorKey.java 一致（§3 冻结表）。新增键必须走 M1-CONTRACT-FREEZE §9 变更流程。
+        M1 冻结的 25 个错误键，顺序与 ErrorKey.java 一致（§3 冻结表）。新增键必须走 M1-CONTRACT-FREEZE §9 变更流程。
         SERVICE_UNAVAILABLE 由 CHG-01（J04）新增：部署层容量不足时可重试的失败，与 INTERNAL_ERROR 区分。
+        AI_NOT_CONFIGURED / AI_AUTH_FAILED / AI_UPSTREAM_ERROR / AI_TIMEOUT 由 CHG-02（J21）新增：
+        把「未配置、凭据被拒、供应商不可用/结果非法、超时」四类 AI 失败分开，客户端据此决定
+        去设置页、换密钥、重试还是人工复核。
       enum:
         - MALFORMED_REQUEST
         - INVALID_CREDENTIALS
@@ -1855,7 +1858,11 @@ components:
         - UNSUPPORTED_SORT
         - UNSUPPORTED_FILTER
         - RATE_LIMITED
+        - AI_NOT_CONFIGURED
+        - AI_AUTH_FAILED
+        - AI_UPSTREAM_ERROR
         - SERVICE_UNAVAILABLE
+        - AI_TIMEOUT
         - INTERNAL_ERROR
       example: VALIDATION_FAILED
 
@@ -3584,7 +3591,7 @@ components:
 #
 # 5. 错误处理
 #    - 失败封套的 code 是真实 HTTP 状态码数值，message 是英文单句，
-#      details.errorKey 是 21 个冻结键之一，details.fieldErrors[] 为字段级明细。
+#      details.errorKey 是 25 个冻结键之一，details.fieldErrors[] 为字段级明细。
 #    - 客户端应以 details.errorKey 为分支依据，**不要**匹配 message 文本。
 #    - details 里未在本文件声明的键（additionalProperties: true）必须忽略而非报错。
 #    - 响应头 X-Request-Id 与服务端日志一致，报障时必须带上传入值（D-M1-26）。

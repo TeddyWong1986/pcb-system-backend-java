@@ -97,6 +97,8 @@ M1 的门槛（[TASKS.md](TASKS.md) 里程碑表）：*Playwright 新建公司�
 `details.errorKey` 取值集合在 M1 冻结为下表，J02 需把它写进 OpenAPI 的枚举并在 `@RestControllerAdvice` 中集中产出。新增键必须走 §9 变更流程。
 
 > **CHG-01（2026-12-07，J04）**：新增 `503 / SERVICE_UNAVAILABLE`，表由 20 行增至 21 行。理由与影响面见 §9.3。
+>
+> **CHG-02（2026-12-12，J21）**：新增 4 个 AI 上下游错误键（409 `AI_NOT_CONFIGURED`、502 `AI_AUTH_FAILED`、502 `AI_UPSTREAM_ERROR`、504 `AI_TIMEOUT`），表由 21 行增至 25 行。理由与影响面见 §9.3。
 
 | HTTP | errorKey | 触发条件 | M1 涉及端点 |
 |---|---|---|---|
@@ -119,7 +121,11 @@ M1 的门槛（[TASKS.md](TASKS.md) 里程碑表）：*Playwright 新建公司�
 | 422 | `UNSUPPORTED_SORT` | `sort` 字段不在白名单或方向非法 | 所有分页端点 |
 | 422 | `UNSUPPORTED_FILTER` | 枚举型筛选值不在允许集合 | 公司/联系人列表 |
 | 429 | `RATE_LIMITED` | 登录尝试超限；带 `Retry-After` | `POST /auth/login` |
+| 409 | `AI_NOT_CONFIGURED` | AI 供应商为 NONE、缺少 baseUrl/model 或没有凭据；`details.capability` 说明缺哪项 | `/ai/**`（CHG-02） |
+| 502 | `AI_AUTH_FAILED` | 供应商拒绝凭据（401/403） | `/ai/**`、`POST /settings/ai/test`（CHG-02） |
+| 502 | `AI_UPSTREAM_ERROR` | 供应商 5xx、连接失败、响应非约定 JSON 或字段/证据校验失败 | `/ai/**`（CHG-02） |
 | 503 | `SERVICE_UNAVAILABLE` | 部署层容量不足且**可重试**：Hikari 取连接超时、拿不到事务连接、语句超过 `default-statement-timeout`。请求未产生副作用 | 全部（CHG-01） |
+| 504 | `AI_TIMEOUT` | 供应商在配置超时内无响应；`details.timeoutMs` 带实际预算 | `/ai/**`、`POST /settings/ai/test`（CHG-02） |
 | 500 | `INTERNAL_ERROR` | 未预期异常（不泄露堆栈） | 全部 |
 
 ---
@@ -391,6 +397,7 @@ M1 冻结时同步登记后续阶段边界，避免实现期扩张。边界只�
 | 编号 | 日期 | 改动 | 理由 | 影响面 |
 |---|---|---|---|---|
 | CHG-01 | 2026-12-07 | 错误键集合 20 → 21，新增 `503 / SERVICE_UNAVAILABLE`（位于 `RATE_LIMITED` 与 `INTERNAL_ERROR` 之间，保持按状态码升序） | `BACKEND-DEPLOYMENT.md`「连接预算」与 Q-03 要求：连接池饱和/语句超时属于**可重试**的部署层容量问题，返回 500 会让客户端放弃重试、网关误摘健康副本。J04 交付 Compose 与连接预算时必须给出该分支 | 端点：全部（由 `ApiExceptionHandler` 集中产出，非业务代码手写）；页面：Vue `errorText.ts` 未命中键时回落 `message`，不阻塞，但应补 `common.errors.key.SERVICE_UNAVAILABLE` 中英文案；契约：`pcb-v1.yaml` 枚举 + `validate_contract.py` 期望集合 + 本表。**非破坏性**：只增键不改既有键语义，`additionalProperties: true` 的客户端不受影响 |
+| CHG-02 | 2026-12-12 | 错误键集合 21 → 25，新增 `409 / AI_NOT_CONFIGURED`、`502 / AI_AUTH_FAILED`、`502 / AI_UPSTREAM_ERROR`、`504 / AI_TIMEOUT` | `API-CONTRACT.md` §1 已约定 502/503/504 分别表达上游失败、暂时不可用和超时；Q-24 要求 AI 未配置/超时/额度/非法结果**可追踪**，Q-27 要求记录配置态、实际连接态和验证态。把四类失败压成同一个 409 会让前端无法决定「去设置、换密钥、重试还是人工复核」 | 端点：`/ai/**` 全部写操作与 `POST /settings/ai/test`；页面：`AiConfigView` 状态标签新增 `AUTH_FAILED/TIMEOUT/UNREACHABLE`，四个 AI 工具沿用 `ErrorState` 展示受控文案；契约：`pcb-v1.yaml` 枚举 + 本表 + `ErrorKey.java`。额度超限复用 `429 / RATE_LIMITED`（`details.scope=AI_DAILY_RUNS`），不新增键。**非破坏性**：只增键 |
 
 ---
 

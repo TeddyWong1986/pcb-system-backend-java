@@ -1386,3 +1386,82 @@ Vue（新增 12 例，总数 445 → 457）：
 - J14（IMAP 收件/回复/抑制）仍未执行。
 - 外部海关供应商直连、授权合同、>10 万行量级压测待 M4 商务确认。
 - 交易导出为前端分页循环；服务端 `tradeRecords` 导出数据集未注册。
+
+---
+
+## J21 AI 工作台与供应商设置（API-15.01～15.04）（2026-12-12）
+
+**结论：4/4 子任务完成，API-15 = 100%。** 全量 `mvnw verify` **277 tests, 0 failures, 0 errors**（新增 `AiWorkspaceIntegrationTest` 6 例，扩展 `SettingsEndpointIntegrationTest`），Vue `npm run typecheck` 通过。真实 API + PostgreSQL + Chrome 完成一次工作台往返；未配置 / 鉴权失败 / 超时三类失败在状态码、错误键和运行台账上可区分。
+
+### 环境
+
+| 项 | 值 |
+|---|---|
+| JDK | Temurin 21.0.13.1（`E:\AICache\jdk\jdk-21.0.13.1+2`） |
+| 构建 | Maven Wrapper 3.9.9，`.\mvnw.cmd -B verify` |
+| 数据库 | PostgreSQL 16.10 @ 127.0.0.1:55432（测试库 `pcb_j21_ai_*`；联调库 `pcb_j21_e2e`） |
+| 缓存 | Redis 127.0.0.1:6379（会话与限流） |
+| 前端 | Vite dev @ 5173，`VITE_USE_MOCK=false`、`VITE_PROXY_TARGET=http://127.0.0.1:18080` |
+| 后端 | `pcb-lead-intelligence.jar`，local profile，`--server.port=18080` |
+| 上游桩 | 本地 `HttpServer` 随机端口：`/auth` 恒 401、`/slow` 延迟 2.5 s、`/invalid` 返回 `{"result":{}}` |
+
+### 自动化测试
+
+| 用例 | 证据（断言） | 结果 |
+|---|---|---|
+| 未配置 | `analyze` → **409**，`errorKey=AI_NOT_CONFIGURED`，`details.capability=provider`，`ai_runs`/`ai_analyses` 均 0 行 | 通过 |
+| 仿真往返 | `AI-*`、score **81/100**、confidence High、suggested A、`purchasingEvidence=2`、`inputs.run=RUN-*`；公司 `lead_score=81` 且 `lead_grade` 仍 NULL；`request_id` 与 `X-Request-Id` 一致；`shared_fields` 含 `tradeRecords` | 通过 |
+| 人工应用 | 未确认 → **422**（`fieldErrors[0].field=confirmed`）；确认 → 200，`lead_grade` 更新，`audit_events` 新增 `ai.grade-applied`（before/after/analysisId） | 通过 |
+| 鉴权失败 | 上游 401 → **502 `AI_AUTH_FAILED`**，`details.upstreamStatus=401`；台账 `FAILED` | 通过 |
+| 超时 | 上游 2.5 s、读取预算 1 s → **504 `AI_TIMEOUT`**，`details.timeoutMs=1000`，实测 < 2.4 s | 通过 |
+| 非法输出 | 200 但缺 `businessOverview` → **502 `AI_UPSTREAM_ERROR`**，`details.reason=INVALID_OUTPUT` | 通过 |
+| 失败可回溯 | 三条失败台账 `error_key` 为 `AI_AUTH_FAILED / AI_TIMEOUT / AI_UPSTREAM_ERROR`，`request_id` 为 `req-ai-auth / req-ai-timeout / req-ai-invalid`；`ai_analyses` 0 行 | 通过 |
+| 额度 | `maxDailyRuns=1`：第 1 次 200，第 2 次 **429**，`scope=AI_DAILY_RUNS`、`limit=1`、`used=1`、`Retry-After` 存在；台账仅 1 行 | 通过 |
+| 草稿 | `GEN-*`：主题/正文/中文说明/依据/警告齐全；`shared_fields` 含 `contactName,jobTitle` 且**不含 `@`**；`/emails/drafts` total=1 | 通过 |
+| 回复分析 | 退订文本 → `intent=Unsubscribe request`、`unsubscribeIntent=Explicit`、evidence 非空、`run=RUN-*`；短文本 → 422 | 通过 |
+| 跨 Owner | 另一 Owner 读取 `AI-*` → **404 NOT_FOUND** | 通过 |
+| 设置连接测试 | 外部缺 baseUrl → `NOT_CONFIGURED`（message 含 `baseUrl`）；`DEMO_FIXTURE` → `CONNECTED`；响应不含明文 key | 通过 |
+| 迁移 | `FlywayMigrationPostgresTest`：三表与关键列存在，`hasSize=19` | 通过 |
+
+### PostgreSQL 实测（联调库 `pcb_j21_e2e`）
+
+```text
+ai_analyses: AI-00001 / AI-00002 | COMPANY_ANALYSIS | High | A | total=81 | evidence=3
+ai_runs:     RUN-00001 j21-curl-1 COMPLETED 83ms
+             RUN-00002 <Chrome 请求 ID> COMPLETED 21ms
+companies:   Rheinland Circuits GmbH | lead_score 81 | lead_grade A | version 1
+audit_events: ai.grade-applied | company 910000000000000001 | B → A | analysis AI-00002 | request j21-e2e-apply
+             settings-save / settings-ai-test 各 2 条（只记状态，不含凭据）
+```
+
+### Chrome 实测（真实 API）
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| 登录 | Dashboard 正常 | `E:\AI-Workspace\pcb-j21\screenshots\page-2026-12-11T19-57-30-464Z.jpg` |
+| AI 未配置 | Test 显示 **Not configured**；分析页受控错误 “AI is not configured — select a provider in Settings → AI.”，无伪造结果 | `screenshots\settings_ai_not_configured.jpg`、`screenshots\company_analysis_ai_not_configured.jpg` |
+| 配置供应商 | 外部 OpenAI 兼容保存先暴露真实缺陷：前端缺 `version` → 409；修复后 Demo fixture 保存成功（toast 无 409），Test **Connected** | 本轮联调记录；`AiConfigView.vue` + `types/settings.ts` |
+| 工作台往返 | Rheinland Circuits → Analyze → **AI-00002**，score **81**、suggested **A**、High、证据 3 条（2 条 HS 853400 交易 + 网站）、History 新增一行 | `screenshots\page-2026-12-11T19-58-01-425Z.jpg` |
+| 凭据不回显 | Demo 模式无 key 输入；外部模式只显示 `Set (••••3456) — leave blank to keep` 类 hint；保存后 key 清空 | 同上截图 |
+| 等级应用 | 页面无 Apply grade 按钮；通过 API 完成并核对审计（见上），UI 缺口记入遗留 | PostgreSQL `audit_events` |
+
+### 供方接通程度（Q-27 口径）
+
+- **配置态：有**。`DEMO_FIXTURE` 与 `OPENAI_COMPATIBLE/AZURE_OPENAI/OTHER` 均可保存；凭据 AES 加密、掩码 hint、SSRF/明文守卫生效。
+- **实际连接态：无真实外部账户**。未提供 OpenAI/Azure 生产密钥；外部协议路径由本地上游桩验证（401/延迟/坏 JSON），不声称已与真实厂商联调。
+- **验证态：有**。本地仿真供应商 + 失败桩 + 真实 PostgreSQL + Chrome 往返；所有失败均有状态码、错误键、请求 ID 与台账行。
+
+### 发现并修复的缺陷
+
+1. **AI 设置保存 409**：Vue `saveAi` 未带 `SettingsView.version`（Mock 不校验乐观锁）。修复：类型加 `version`，页面取 `data.version` 回传；Chrome 复验保存成功。
+2. **仿真评分 NPE**：`verified ? 9 : (unverified ? 5 : null)` 触发 Integer 拆箱；改为显式 `Integer.valueOf`，空联系人公司也能评分。
+3. **额度未接线**：初版 `assertQuota` 未在三个写操作调用；补齐后 429 用例通过。
+4. **能力状态口径**：只有 key 但缺 baseUrl/model 从 `ready` 改为 `needs-provider`，J10 测试同步更新。
+
+### 遗留
+
+- J14（IMAP 收件/回复/抑制）未执行：`email_inbox_messages` 无正文字段，按 `emailId` 的回复分析当前只取主题；文本粘贴路径可用。
+- 同步返回未迁移 `202 + 状态读取`（TBD-23）；当前以运行台账保证失败可追踪。
+- Company Analysis 页缺「应用等级」按钮（API 与审计已就绪）。
+- 真实供应商（OpenAI/Azure）账号与合同未提供，实际连接态留待商务确认。
+- 下一编号：**J22**（以任务书当前进度为准）。

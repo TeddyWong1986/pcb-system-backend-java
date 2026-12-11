@@ -133,12 +133,12 @@ class SettingsEndpointIntegrationTest {
         assertThat(data.path("ai").path("provider").asText()).isEqualTo("OPENAI_COMPATIBLE");
         assertThat(data.path("version").asLong()).isEqualTo(2L);
 
-        // 脱敏 hint 可读，明文不可；能力状态转 ready。
+        // 脱敏 hint 可读，明文不可；能力状态提示还缺供应商地址/模型（J21 起的四态口径）。
         MvcResult again = getSettings(token);
         assertThat(json(again).path("data").path("ai").path("apiKeyHint").asText())
                 .isEqualTo("••••cdef");
         assertThat(json(again).path("data").path("capabilityStates").get(0).path("state").asText())
-                .isEqualTo("ready");
+                .isEqualTo("needs-provider");
 
         // 轮换：新 key 覆盖，hint 更新，旧明文永不出现在任何响应。
         MvcResult rotated = putAi(token, 2L, "{\"provider\":\"OPENAI_COMPATIBLE\","
@@ -213,19 +213,30 @@ class SettingsEndpointIntegrationTest {
     }
 
     @Test
-    void aiTestReportsReadinessWithoutOutboundCalls() throws Exception {
+    void aiTestDistinguishesConfigurationFromRealConnectivity() throws Exception {
         String token = login(OWNER_A_EMAIL);
         MvcResult before = postAiTest(token);
         assertThat(statusOf(before)).isEqualTo(200);
         assertThat(json(before).path("data").path("status").asText()).isEqualTo("NOT_CONFIGURED");
 
+        // J21：配置齐全但地址/模型缺失仍是「未配置」，不会冒充已连接。
         putAi(token, 1L, "{\"provider\":\"OPENAI_COMPATIBLE\",\"temperature\":0.3,"
                 + "\"maxTokens\":512,\"maxDailyRuns\":10,\"apiKey\":\"" + SECRET_API_KEY + "\"}");
+        MvcResult incomplete = postAiTest(token);
+        assertThat(json(incomplete).path("data").path("status").asText()).isEqualTo("NOT_CONFIGURED");
+        assertThat(json(incomplete).path("data").path("message").asText()).contains("baseUrl");
+
+        // 本地仿真供应商不联网，探测为 CONNECTED（供方接通程度=配置态/本地验证）。
+        MvcResult savedDemo = putAi(token, 2L, "{\"provider\":\"DEMO_FIXTURE\",\"temperature\":0.3,"
+                + "\"maxTokens\":512,\"maxDailyRuns\":10}");
+        assertThat(statusOf(savedDemo)).isEqualTo(200);
         MvcResult after = postAiTest(token);
-        assertThat(json(after).path("data").path("status").asText()).isEqualTo("CONFIGURED");
-        // lastTest 落库到 ai 节（显示元数据）。
+        assertThat(json(after).path("data").path("status").asText()).isEqualTo("CONNECTED");
+        // lastTest 落库到 ai 节（显示元数据），凭据 hint 仍不出现明文。
         assertThat(json(getSettings(token)).path("data").path("ai").path("lastTest")
-                .path("status").asText()).isEqualTo("CONFIGURED");
+                .path("status").asText()).isEqualTo("CONNECTED");
+        assertThat(json(getSettings(token)).path("data").path("ai").path("apiKeyHint").asText())
+                .doesNotContain(SECRET_API_KEY);
     }
 
     @Test

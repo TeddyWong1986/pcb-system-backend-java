@@ -107,6 +107,13 @@ app:
   # 因此用部署配置指定 Owner 时区（IANA 名），默认 UTC。可用 DASHBOARD_OWNER_TIME_ZONE 覆盖。
   dashboard:
     owner-time-zone: ${DASHBOARD_OWNER_TIME_ZONE:UTC}
+  # AI 外发（J21）：超时是三态之一（AI_TIMEOUT），必须有明确预算；生产禁止明文 http。
+  ai:
+    connect-timeout: ${AI_CONNECT_TIMEOUT:3s}
+    read-timeout: ${AI_READ_TIMEOUT:20s}
+    max-response-bytes: ${AI_MAX_RESPONSE_BYTES:262144}
+    allow-insecure-base-url: ${AI_ALLOW_INSECURE_BASE_URL:false}
+    ssrf-guard-enabled: ${AI_SSRF_GUARD_ENABLED:true}
   # 采集（J11）：Worker/Collector 调用的仿真上游地址；真实来源按许可另行接入。
   crawl:
     mock-upstream-url: ${CRAWL_MOCK_UPSTREAM_URL:http://localhost:8090}

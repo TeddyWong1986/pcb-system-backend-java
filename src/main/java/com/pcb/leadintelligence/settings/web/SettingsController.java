@@ -3,6 +3,7 @@ package com.pcb.leadintelligence.settings.web;
 import com.pcb.leadintelligence.auth.security.AuthenticatedOwner;
 import com.pcb.leadintelligence.platform.error.BusinessException;
 import com.pcb.leadintelligence.platform.error.ErrorKey;
+import com.pcb.leadintelligence.platform.error.FieldErrorItem;
 import com.pcb.leadintelligence.platform.web.ApiErrorResponse;
 import com.pcb.leadintelligence.platform.web.ApiResponse;
 import com.pcb.leadintelligence.platform.web.ErrorDetails;
@@ -88,24 +89,55 @@ public class SettingsController {
                 "workingHours", "autoCreateTasks")));
     }
 
-    @Operation(summary = "保存 AI 设置节（乐观锁；apiKey 只写不回显）")
+    @Operation(summary = "保存 AI 设置节（乐观锁；apiKey 只写不回显；DEMO_FIXTURE 免密钥）")
     @PutMapping("/ai")
     public ApiResponse<SettingsSaveResult> saveAi(AuthenticatedOwner owner,
                                                  @Valid @RequestBody AiSaveRequest request,
                                                  HttpServletRequest httpRequest) {
+        validateAiRequest(request);
         AiPatch patch = new AiPatch(request.provider(), request.baseUrl(), request.apiKey(),
                 request.model(), request.temperature(), request.maxTokens(), request.maxDailyRuns());
         var saved = settingsService.saveAi(owner.requireOwnerId(), owner.requireUserId(),
                 requestId(httpRequest), patch, request.version());
-        return ApiResponse.success(toSaveResult(saved, List.of("provider", "baseUrl", "model", "temperature",
-                "maxTokens", "maxDailyRuns", "apiKeyRotated")));
+        List<String> changed = new java.util.ArrayList<>(List.of("provider", "baseUrl", "model", "temperature",
+                "maxTokens", "maxDailyRuns"));
+        if (request.apiKey() != null && !request.apiKey().isBlank()) {
+            changed.add("apiKeyRotated");
+        }
+        return ApiResponse.success(toSaveResult(saved, changed));
     }
 
-    @Operation(summary = "AI 连接测试（能力就绪度；未配置时 UI 显示原因）")
+    @Operation(summary = "AI 连接测试（真实探测：CONNECTED/AUTH_FAILED/TIMEOUT/UNREACHABLE/NOT_CONFIGURED）")
     @PostMapping("/ai/test")
     public ApiResponse<SettingsView.AiTestResult> testAi(AuthenticatedOwner owner, HttpServletRequest httpRequest) {
         return ApiResponse.success(settingsService.testAi(owner.requireOwnerId(), owner.requireUserId(),
                 requestId(httpRequest)));
+    }
+
+    /** 供应商枚举与数值范围是契约的一部分：未知值直接 422，而不是落到「有配置但不工作」。 */
+    private void validateAiRequest(AiSaveRequest request) {
+        ErrorDetails.Builder details = ErrorDetails.builder(ErrorKey.VALIDATION_FAILED.name());
+        boolean invalid = false;
+        if (!List.of("NONE", "DEMO_FIXTURE", "OPENAI_COMPATIBLE", "AZURE_OPENAI", "OTHER")
+                .contains(request.provider())) {
+            details.fieldError("provider", FieldErrorItem.INVALID_VALUE, "供应商不受支持");
+            invalid = true;
+        }
+        if (request.temperature() < 0 || request.temperature() > 1) {
+            details.fieldError("temperature", FieldErrorItem.OUT_OF_RANGE, "temperature 必须在 0～1 之间");
+            invalid = true;
+        }
+        if (request.maxTokens() < 128 || request.maxTokens() > 8192) {
+            details.fieldError("maxTokens", FieldErrorItem.OUT_OF_RANGE, "maxTokens 必须在 128～8192 之间");
+            invalid = true;
+        }
+        if (request.maxDailyRuns() < 1 || request.maxDailyRuns() > 500) {
+            details.fieldError("maxDailyRuns", FieldErrorItem.OUT_OF_RANGE, "maxDailyRuns 必须在 1～500 之间");
+            invalid = true;
+        }
+        if (invalid) {
+            throw BusinessException.validation(details.build(), "AI 设置校验失败");
+        }
     }
 
     @Operation(summary = "能力状态（AI 就绪度，驱动 UI 禁用态）")
