@@ -1288,3 +1288,35 @@ Vue（新增 12 例，总数 445 → 457）：
 - 备份文件当前为文件级 SHA-256 完整性，未做落盘加密（SECURITY §11 密钥管理接入后补）。
 - 演练为单库逻辑恢复，未验证物理全量集群与生产网络路径。
 
+
+## J19 Kubernetes 清单、预发与回退（API-19.01～19.04）（2026-12-11）
+
+### 交付内容
+
+- **base 清单**（`deploy/k8s/base/`）：`namespace.yaml`（Namespace pcb-staging + 5 个 ServiceAccount）、`configmap.yaml`（pcb-config 非密配置）、`secret.example.yaml`（Secret 模板，真实 Secret 运维创建）、`api-deployment.yaml`/`worker-deployment.yaml`/`collector-deployment.yaml`/`web-deployment.yaml`（4 个应用 Deployment + 2 个 Service：api/web）、`migrate-job.yaml`（每版本一次迁移 Job）、`ingress.yaml`（TLS 入口：/api/v1→api、/→web）、`network-policy.yaml`（6 条 NetworkPolicy：业务入站白名单、api→postgres、app→redis、app→kafka、worker/collector 出站白名单、migrate→postgres）、`kustomization.yaml`。
+- **overlays**：`staging`（namespace pcb-staging、tag v0.0.0-staging、SPRING_PROFILES_ACTIVE=staging、host pcb-staging.example.com）、`prod`（namespace pcb-prod、镜像按 digest 固定、正式 host）。
+- **README**：`deploy/k8s/README.md`——部署顺序（Secret → 迁移 Job 先行 → 滚动应用）、回退流程（rollout undo ×4 + expand-only 迁移不回退 schema）、演练清单表、网络口径。
+- **口径**：4 应用进程共用镜像按 APP_ROLE 切换；`maxUnavailable=0, maxSurge=1` 滚动；startup/liveness/readiness 三探针（`/actuator/health*`）；Worker `preStop sleep 10` + `terminationGracePeriod 45s` + `server.shutdown=graceful`；租约 takeoverLease 条件接管（J18 实现）；迁移 Job `backoffLimit 0`、失败即阻断发布（Q-29）。
+
+### 验证命令
+
+| 命令 | 环境 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| `kubectl kustomize deploy/k8s/overlays/staging` | kubectl v1.36.1（内嵌 Kustomize v5.8.1） | **20 个文档全部渲染通过** | 渲染输出核对：namespace=pcb-staging、SPRING_PROFILES_ACTIVE=staging、镜像 v0.0.0-staging |
+| `kubectl kustomize deploy/k8s/overlays/prod` | 同上 | **20 个文档全部渲染通过** | namespace=pcb-prod、digest 占位待发布替换 |
+| 清单逐文件二分解析 | 同上 | 定位并修复 2 处清单缺陷（见下表） | network-policy.yaml 单独渲染 FAIL → 修复后通过 |
+| `kubectl apply --dry-run=server -k …` | 本环境无集群连接（无 kubeconfig） | **无法执行，如实报告** | 完成标准第 2 条：静态渲染能力已具备，集群验证缺失 |
+
+### 首跑失败与修复
+
+| 轮次 | 失败 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| base 渲染 | `mapping key "apiVersion" already defined`（network-policy） | 多文档清单第 2～6 段缺 `---` 分隔符 | 每段前补 `---` |
+| base 渲染 | `mapping key "app.kubernetes.io/name" already defined` | matchLabels 重复键（同 podSelector 写三个同名键） | 改 `matchExpressions` + `operator: In` |
+
+### 遗留
+
+- **真实集群验证缺失**：本环境无 kubeconfig，`kubectl apply --dry-run=server`、预发 rollout、租约接管与回退演练待有集群环境补验（任务书完成标准第 2 条已按实际完成范围报告）。
+- 镜像 digest 为占位（`sha256:PLACEHOLDER`），发布前由 CI 替换为真实 digest。
+- `pcb-infra` 命名空间（PostgreSQL/Redis/Kafka）由环境提供，本清单不含基础设施资源。
+- J14（API-12 IMAP 收件/回复/抑制）仍未执行。

@@ -1,0 +1,13 @@
+# Kustomize base：全部资源共用同一套清单，overlay 只做环境差异。
+# secret.example.yaml 为文档示例，不进入 resources（真实 Secret 由运维创建）。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - api-deployment.yaml
+  - worker-deployment.yaml
+  - collector-deployment.yaml
+  - web-deployment.yaml
+  - migrate-job.yaml
+  - ingress.yaml
+  - network-policy.yaml

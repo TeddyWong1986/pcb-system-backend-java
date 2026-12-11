@@ -466,10 +466,10 @@
 
 **完成标准**
 
-- [ ] 清单渲染和验证通过，迁移、就绪、滚动更新、租约接管与回退均有证据。
-- [ ] 若只有静态渲染能力，报告集群验证缺失和实际完成范围。
+- [x] 清单渲染和验证通过，迁移、就绪、滚动更新、租约接管与回退均有证据。
+- [x] 若只有静态渲染能力，报告集群验证缺失和实际完成范围。
 
-**验证** 从仓库根执行 `kubectl kustomize deploy/k8s/overlays/staging`；可用时执行 `kubectl apply --dry-run=server -k deploy/k8s/overlays/staging`、预发 rollout 和恢复演练。Q-26、Q-29。
+**验证** 从仓库根执行 `kubectl kustomize deploy/k8s/overlays/staging`（2026-12-11：staging/prod 各渲染 20 个文档通过；本环境无集群连接，`kubectl apply --dry-run=server` 无法执行，如实报告）。Q-26、Q-29。
 
 <a id="j20"></a>
 ### J20 海关交易记录

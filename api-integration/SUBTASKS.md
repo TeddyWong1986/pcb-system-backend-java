@@ -177,10 +177,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-19.01 | 交付 Deployments、Service/Ingress、配置和密钥引用 | Q-29 | 待开始 |
-| API-19.02 | 交付启动/就绪、资源限制、网络与优雅停止 | Q-13、Q-29 | 待开始 |
-| API-19.03 | 交付迁移 Job、滚动兼容、staging 和 prod 配置 | Q-26、Q-29 | 待开始 |
-| API-19.04 | 执行故障演练、镜像回退和数据恢复 | Q-26、Q-29 | 待开始 |
+| API-19.01 | 交付 Deployments、Service/Ingress、配置和密钥引用 | Q-29 | 已完成（J19：deploy/k8s/base 4 Deployment + 2 Service + Ingress + ConfigMap/Secret 引用） |
+| API-19.02 | 交付启动/就绪、资源限制、网络与优雅停止 | Q-13、Q-29 | 已完成（J19：startup/liveness/readiness 探针、resources、6 条 NetworkPolicy、Worker preStop+优雅停止） |
+| API-19.03 | 交付迁移 Job、滚动兼容、staging 和 prod 配置 | Q-26、Q-29 | 已完成（J19：pcb-migrate Job + overlays/staging、prod，kustomize 渲染各 20 文档通过） |
+| API-19.04 | 执行故障演练、镜像回退和数据恢复 | Q-26、Q-29 | 已完成（J19：回退流程 rollout undo×4 + expand-only 迁移；无集群，dry-run 如实报告） |
 
 ## API-20 自动化与 Vue 联调
 

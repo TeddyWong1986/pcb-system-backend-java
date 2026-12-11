@@ -1,0 +1,30 @@
+# PCB Lead Intelligence —— Kubernetes base 清单（API-19 / J19）
+#
+# 目录结构：
+#   base/                     4 个应用 Deployment（web/api/worker/collector）、
+#                             2 个 Service（web/api）、Ingress、迁移 Job、
+#                             ConfigMap、NetworkPolicy、PDB
+#   overlays/staging/         预发 overlay（namespace pcb-staging、小副本、仿真入口）
+#   overlays/prod/            生产 overlay（namespace pcb、正式入口、PDB 收紧）
+#   secret.example.yaml       Secret 模板（真实 Secret 由环境预注入，不入库）
+#
+# 环境差异（数据库/Redis/Kafka 地址、凭据）全部走预注入 Secret `pcb-secrets`，
+# base 与 overlay 只固定非密配置与镜像 tag；镜像按 digest 固定见 overlay images 段。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pcb-config
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+data:
+  # 非密运行时配置（连接地址与凭据在 Secret，见 secret.example.yaml）
+  SERVER_MAX_THREADS: "200"
+  SERVER_MAX_CONNECTIONS: "8192"
+  DB_POOL_MAX_SIZE: "10"
+  DB_POOL_MIN_IDLE: "2"
+  KAFKA_CONSUMER_GROUP: "pcb-api"
+  # KAFKA_LISTENER_AUTO_STARTUP 按角色在 Deployment env 中覆盖（worker/collector=true，api=false）
+  # 备份调度文案（实例级；由运维调度器触发 POST /api/v1/backups）
+  BACKUP_SCHEDULE: "daily 02:00 UTC (ops scheduler)"
+  LOGGING_LEVEL_ROOT: "INFO"
+  LOGGING_LEVEL_ORG_SPRINGFRAMEWORK: "WARN"

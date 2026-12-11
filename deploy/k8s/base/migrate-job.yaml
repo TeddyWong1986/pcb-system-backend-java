@@ -1,0 +1,70 @@
+# 迁移 Job：每版本一次（API-19 / J19）。
+# 发布顺序：先跑本 Job（FLYWAY_ENABLED=true、APP_ROLE=migration），
+# Job 成功后再滚动 API/Worker/Collector —— 迁移失败即阻止新版本部署（Q-29）。
+# 收缩迁移不进本版本：expand 先行，contract 留在后续版本（见 BACKEND-DEPLOYMENT 发布段）。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pcb-migrate
+  labels:
+    app.kubernetes.io/name: pcb-migrate
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+    app.kubernetes.io/component: migration
+  annotations:
+    # Argo Rollouts / Helm hook 语义参考：pre-upgrade，失败阻断发布
+    helm.sh/hook: pre-upgrade,pre-install
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0            # 迁移不允许重试掩盖问题：失败即人工介入
+  activeDeadlineSeconds: 600 # 10 分钟预算，超时视为失败
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pcb-migrate
+        app.kubernetes.io/part-of: pcb-lead-intelligence
+    spec:
+      restartPolicy: Never
+      serviceAccountName: pcb-migrate
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: registry.example.com/pcb/api:PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          command: ["java", "-jar", "/app/app.jar"]
+          env:
+            - name: APP_ROLE
+              value: "migration"
+            - name: SPRING_PROFILES_ACTIVE
+              value: "prod"
+            - name: FLYWAY_ENABLED
+              value: "true"
+          envFrom:
+            - secretRef:
+                name: pcb-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

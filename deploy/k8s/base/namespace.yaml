@@ -1,0 +1,45 @@
+# 命名空间：业务命名空间 pcb-staging（prod overlay 覆盖为 pcb-prod）
+# label kubernetes.io/metadata.name 供 NetworkPolicy namespaceSelector 使用
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pcb-staging
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+    environment: staging
+---
+# ServiceAccount：最小权限（配合 RBAC；迁移 Job 只读 schema 视图 + 业务 Pod 无集群级权限）
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pcb-api
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pcb-worker
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pcb-collector
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pcb-web
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pcb-migrate
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence

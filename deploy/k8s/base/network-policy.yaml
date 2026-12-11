@@ -1,0 +1,162 @@
+# NetworkPolicy：最小网络暴露（apiVersion networking.k8s.io/v1）
+# 目标：Ingress 只暴露业务入口；DB/Kafka 不被业务 Pod 之外的流量触达；
+# Worker/Collector 无公网入站（仅集群内 DNS/服务发现）。
+# 命名空间默认拒绝由 pcb-namespace.yaml 的 label 选择器 + 本组策略共同实现：
+# 未匹配任何 allow 的流量一律拒绝（NetworkPolicy 是白名单语义）。
+
+# ---------- 1) 前端/Pod → API/Worker/Collector：只允许同命名空间业务流量
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-business-ingress
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Ingress Controller（ingress-nginx，命名空间 ingress-nginx）与同命名空间 Pod 可达
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+
+# ---------- 2) API → PostgreSQL：仅业务命名空间 Pod 可连 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-to-postgres
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pcb-api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pcb-infra
+      ports:
+        - protocol: TCP
+          port: 5432
+
+# ---------- 3) API/Worker/Collector → Redis：仅 pcb-infra 命名空间
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-to-redis
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [pcb-api, pcb-worker, pcb-collector]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pcb-infra
+      ports:
+        - protocol: TCP
+          port: 6379
+
+# ---------- 4) API/Worker/Collector → Kafka：仅 pcb-infra 命名空间
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-to-kafka
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [pcb-api, pcb-worker, pcb-collector]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pcb-infra
+      ports:
+        - protocol: TCP
+          port: 9092
+
+# ---------- 5) Worker/Collector 出站白名单：仅集群内服务（DB/Redis/Kafka/API）
+# 无公网直连：采集器对外数据源访问一律经 Java 侧代理策略（Q-31/API-19.04），
+# 并由采集任务授权与审计约束；本策略从网络层兜底。
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-egress-allowlist
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [pcb-worker, pcb-collector]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+        - protocol: TCP
+          port: 9092
+    # DNS（集群内解析）
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+# ---------- 6) 迁移 Job ↔ PostgreSQL：仅 pcb-infra
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: migrate-to-postgres
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: migration
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pcb-infra
+      ports:
+        - protocol: TCP
+          port: 5432

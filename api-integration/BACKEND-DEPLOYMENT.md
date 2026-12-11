@@ -49,7 +49,7 @@ MyBatis-Plus 通过阻塞 JDBC 访问 PostgreSQL。已验证的 Owner ID 从 Spr
 
 ## Docker Compose 和 Kubernetes 交付清单
 
-以下为计划路径，随 API-18 / API-19 交付。
+以下路径已随 API-18（J04）/ API-19（J19）交付。**J19 验证证据**：`kubectl kustomize deploy/k8s/overlays/{staging,prod}` 各渲染 20 个文档通过（kubectl v1.36.1 / Kustomize v5.8.1）；本环境无集群连接，`kubectl apply --dry-run=server` 无法执行，如实报告。
 
 | 文件 | 内容与验证 |
 |---|---|

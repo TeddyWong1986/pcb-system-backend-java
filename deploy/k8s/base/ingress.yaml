@@ -1,0 +1,37 @@
+# TLS Ingress：统一入口。浏览器只接触 Web；/api/v1/** 转发 pcb-api，
+# 完整路径保留（Nginx 上游原样转发，SPA 回退与 4xx/5xx 透传见 default.conf）。
+# host 与 TLS 证书 Secret 由 overlay patch（staging/prod 各一份预注入证书）。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pcb-ingress
+  labels:
+    app.kubernetes.io/part-of: pcb-lead-intelligence
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # 就绪摘流由 readinessProbe 驱动；滚动期间旧 Pod ready 后再终止
+    nginx.ingress.kubernetes.io/readiness-check: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - pcb.example.com
+      secretName: pcb-tls
+  rules:
+    - host: pcb.example.com
+      http:
+        paths:
+          - path: /api/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: pcb-api
+                port:
+                  number: 80
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: pcb-web
+                port:
+                  number: 80
