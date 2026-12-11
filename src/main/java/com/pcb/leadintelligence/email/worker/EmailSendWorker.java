@@ -63,6 +63,7 @@ public class EmailSendWorker {
     private final CredentialVaultService vaultService;
     private final EmailSmtpTransport transport;
     private final OutboxWriter outboxWriter;
+    private final com.pcb.leadintelligence.followup.service.FollowupService followupService;
 
     @Value("${app.email.worker.batch-size:20}")
     private int batchSize;
@@ -74,7 +75,8 @@ public class EmailSendWorker {
                             EmailPrecheckService precheckService,
                             CredentialVaultService vaultService,
                             EmailSmtpTransport transport,
-                            OutboxWriter outboxWriter) {
+                            OutboxWriter outboxWriter,
+                            com.pcb.leadintelligence.followup.service.FollowupService followupService) {
         this.sendJobMapper = sendJobMapper;
         this.accountMapper = accountMapper;
         this.approvalMapper = approvalMapper;
@@ -83,6 +85,7 @@ public class EmailSendWorker {
         this.vaultService = vaultService;
         this.transport = transport;
         this.outboxWriter = outboxWriter;
+        this.followupService = followupService;
     }
 
     /** 轮询入口（worker 角色调度；API 角色无 @EnableScheduling 不触发）。 */
@@ -153,6 +156,19 @@ public class EmailSendWorker {
                         "accepted smtpMessageId=" + result.serverMessageId());
                 campaignFinalize(ownerId, job, "ACCEPTED");
                 log.info("邮件已发送（明确接受）jobId={} smtpMessageId={}", jobId, result.serverMessageId());
+                // J16：关联跟进任务自动完成（EMAIL_SENT）并幂等生成下一步。
+                // 用独立事务边界之外的调用；失败不得回滚已接受事实，故捕获后记日志。
+                try {
+                    followupService.onSendAccepted(ownerId, jobId, job.getFollowupTaskId(),
+                            "System (auto)");
+                    // 无关联任务的首次出站：按 autoCreateTasks 开关生成跟进计划。
+                    if (job.getFollowupTaskId() == null && job.getCompanyId() != null) {
+                        followupService.ensurePlanStarted(ownerId, job.getCompanyId(), job.getContactId());
+                    }
+                } catch (RuntimeException ex) {
+                    log.error("跟进任务联动失败（发信已接受，不回滚）jobId={} taskId={}",
+                            jobId, job.getFollowupTaskId(), ex);
+                }
             }
             case FAILED -> handleFailure(job, result.error());
             case UNKNOWN -> {

@@ -45,11 +45,14 @@ public class EmailSuppressionService {
 
     private final EmailSuppressionMapper suppressionMapper;
     private final ContactMapper contactMapper;
+    private final com.pcb.leadintelligence.followup.service.FollowupService followupService;
 
     public EmailSuppressionService(EmailSuppressionMapper suppressionMapper,
-                                   ContactMapper contactMapper) {
+                                   ContactMapper contactMapper,
+                                   com.pcb.leadintelligence.followup.service.FollowupService followupService) {
         this.suppressionMapper = suppressionMapper;
         this.contactMapper = contactMapper;
+        this.followupService = followupService;
     }
 
     @Transactional
@@ -96,6 +99,9 @@ public class EmailSuppressionService {
 
         // 同步命中联系人状态（DB 枚举为大写 VALID/INVALID/BOUNCED/UNSUBSCRIBED）
         syncContactStatus(ownerId, type, value, reason);
+
+        // J16 停止矩阵：抑制新增 → 停止该邮箱联系人的未终结跟进任务（回复/退订/退信停止）。
+        followupService.onSuppressionCreated(ownerId, value, reason);
 
         return toItem(row, suppressionMapper.findSuppressedContacts(ownerId, type, value));
     }

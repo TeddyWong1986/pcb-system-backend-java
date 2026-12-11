@@ -1,4 +1,4 @@
-﻿# Java 实施子任务清单
+# Java 实施子任务清单
 
 由 [22 个工作包](TASKS.md) 拆为 **88 个可验收子任务**。按前置条件认领，子任务有实际证据才记为完成。每个工作包的进度与测试结论统一写入 [进度台账](PROGRESS.md)。Q 编号见 [测试计划](TEST-PLAN.md)，开发要求见 [Java 开发指令](JAVA-DEVELOPMENT-INSTRUCTIONS.md)。
 
@@ -123,10 +123,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-13.01 | 实现规则版本、Owner 时区与任务派生状态 | Q-22 | 待开始 |
-| API-13.02 | 实现任务日历、列表、批量操作、完成与下一步去重 | Q-21、Q-22、Q-31 | 待开始 |
-| API-13.03 | 实现暂停/恢复的回复抑制条件及活动审计 | Q-19、Q-21、Q-22 | 待开始 |
-| API-13.04 | 接入 Vue 今日/逾期/规则/历史并核对刷新一致性 | Q-22、Q-33 | 待开始 |
+| API-13.01 | 实现规则版本、Owner 时区与任务派生状态 | Q-22 | 已完成（J16，V15/V16 迁移 + FollowupService.zone/today/display 派生） |
+| API-13.02 | 实现任务日历、列表、批量操作、完成与下一步去重 | Q-21、Q-22、Q-31 | 已完成（J16，uk_followup_open_rule 部分唯一索引 + complete 幂等 + next 唯一） |
+| API-13.03 | 实现暂停/恢复的回复抑制条件及活动审计 | Q-19、Q-21、Q-22 | 已完成（J16，blockers 含归档/终态/抑制/无邮箱/未处理回复，followup_task_history 审计） |
+| API-13.04 | 接入 Vue 今日/逾期/规则/历史并核对刷新一致性 | Q-22、Q-33 | 已完成（J16 后端契约：平铺 FollowupTaskFull、complete→{task,next}、resume→{task,movedToToday}、/followup-history、RulesResponse；Chrome UI 待前端联调） |
 
 ## API-14 Dashboard 与 Analytics
 

@@ -68,6 +68,7 @@ public class EmailSendService {
     private final com.pcb.leadintelligence.platform.persistence.mapper.CompanyMapper companyMapper;
     private final com.pcb.leadintelligence.crm.mapper.ContactMapper contactMapper;
     private final com.pcb.leadintelligence.email.mapper.EmailCampaignMapper campaignMapper;
+    private final com.pcb.leadintelligence.followup.service.FollowupService followupService;
 
     public EmailSendService(EmailAccountMapper accountMapper,
                             EmailApprovalMapper approvalMapper,
@@ -78,7 +79,8 @@ public class EmailSendService {
                             OutboxWriter outboxWriter,
                             com.pcb.leadintelligence.platform.persistence.mapper.CompanyMapper companyMapper,
                             com.pcb.leadintelligence.crm.mapper.ContactMapper contactMapper,
-                            com.pcb.leadintelligence.email.mapper.EmailCampaignMapper campaignMapper) {
+                            com.pcb.leadintelligence.email.mapper.EmailCampaignMapper campaignMapper,
+                            com.pcb.leadintelligence.followup.service.FollowupService followupService) {
         this.accountMapper = accountMapper;
         this.approvalMapper = approvalMapper;
         this.previewMapper = previewMapper;
@@ -89,6 +91,7 @@ public class EmailSendService {
         this.companyMapper = companyMapper;
         this.contactMapper = contactMapper;
         this.campaignMapper = campaignMapper;
+        this.followupService = followupService;
     }
 
     /**
@@ -361,6 +364,16 @@ public class EmailSendService {
                     "核对失败：作业状态已变化，请刷新后重试");
         }
         log.info("UNKNOWN 作业已人工核对 owner={} jobId={} outcome={}", ownerId, id, outcome);
+        // J16：人工核对为已投递 → 视同接受，联动完成关联跟进任务并生成下一步。
+        if ("ACCEPTED".equals(status)) {
+            EmailSendJob accepted = sendJobMapper.findById(ownerId, id);
+            try {
+                followupService.onSendAccepted(ownerId, id,
+                        accepted == null ? null : accepted.getFollowupTaskId(), "System (auto)");
+            } catch (RuntimeException ex) {
+                log.error("核对后跟进联动失败（作业已接受，不回滚）jobId={}", id, ex);
+            }
+        }
         return toView(sendJobMapper.findById(ownerId, id), null);
     }
 

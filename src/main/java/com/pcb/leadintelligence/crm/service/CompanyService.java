@@ -72,13 +72,16 @@ public class CompanyService {
     private final AuditEventMapper auditEventMapper;
     private final CompanySourceMapper companySourceMapper;
     private final ObjectMapper objectMapper;
+    private final com.pcb.leadintelligence.followup.service.FollowupService followupService;
 
     public CompanyService(CompanyMapper companyMapper, AuditEventMapper auditEventMapper,
-                          CompanySourceMapper companySourceMapper, ObjectMapper objectMapper) {
+                          CompanySourceMapper companySourceMapper, ObjectMapper objectMapper,
+                          com.pcb.leadintelligence.followup.service.FollowupService followupService) {
         this.companyMapper = companyMapper;
         this.auditEventMapper = auditEventMapper;
         this.companySourceMapper = companySourceMapper;
         this.objectMapper = objectMapper;
+        this.followupService = followupService;
     }
 
     // ------------------------------------------------------------------ read
@@ -248,6 +251,10 @@ public class CompanyService {
         List<CompanyRowChangeDto> changes = changesOf(before, company);
         Company updated = companyMapper.findById(owner.requireOwnerId(), requireId(companyId));
         audit(owner, updated.getId(), "company.updated", before, updated);
+        // J16 停止矩阵：公司进入 won / lost / do_not_contact 时停止其未终结跟进任务。
+        if (!java.util.Objects.equals(before.get("leadStatus"), updated.getLeadStatus())) {
+            followupService.applyStopMatrixByCompany(owner.requireOwnerId(), updated.getId(), "lead-status");
+        }
         return new CompanyUpdateResultDto(new CompanyDetailDto(toRowDto(updated),
                 new CompanyStageDto(LeadEnums.stageReached(updated.getLeadStatus()),
                         LeadEnums.offPath(updated.getLeadStatus()))), changes);
@@ -267,6 +274,8 @@ public class CompanyService {
         }
         Company archived = companyMapper.findById(owner.requireOwnerId(), requireId(companyId));
         audit(owner, archived.getId(), "company.archived", null, archived);
+        // J16 停止矩阵：归档即停止该公司全部未终结跟进任务（COMPANY_ARCHIVED）。
+        followupService.applyStopMatrixByCompany(owner.requireOwnerId(), archived.getId(), "archive");
         log.info("company archived id={} owner={}", companyId, owner.requireOwnerId());
         return new CompanyArchiveResultDto(companyId);
     }

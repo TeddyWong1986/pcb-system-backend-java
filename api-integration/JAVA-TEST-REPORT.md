@@ -1154,3 +1154,55 @@ Vue（新增 12 例，总数 445 → 457）：
 - 容器运行时相关子项（镜像 digest、`compose up --wait`）仍待有 Docker 环境复跑。
 - Vue 侧 J15 适配改动（`CompanySelector.vue`、发送/Campaign/Sent 页面）在 `front-vue` 工作区，需随该仓库单独提交。
 
+## J16 跟进规则、任务日历与活动历史（API-13.01～13.04）（2026-12-10）
+
+### 环境
+
+- Temurin 21.0.13.1（`E:\AI-Workspace\jdk21\jdk-21.0.13.1+2`，机器默认 java 17.0.4.1 会被 enforcer 拦）、Maven Wrapper 3.9.9、`-o` 离线模式。
+- 真实 PostgreSQL 16.10（`127.0.0.1:55432`，无 Docker 环境，`TestPostgres` 回退外部实例）：`PCB_TEST_POSTGRES_URL=jdbc:postgresql://localhost:55432/postgres`、`PCB_TEST_POSTGRES_USER=postgres`、`PCB_TEST_POSTGRES_PASSWORD=`（空）。
+
+### 交付物
+
+- V15 迁移：`followup_rules`（版本化：name/kind/delay_days/enabled/version）、`followup_tasks`（state open/completed/cancelled/paused、due_at TIMESTAMPTZ、outcome、note、stop_reason）、**`uk_followup_open_rule` 部分唯一索引**（`(owner_id, rule_id) WHERE state IN ('open','paused') AND rule_id IS NOT NULL`，同规则只允许一个未完成任务）、`followup_task_history`（action CHECK：created/rescheduled/paused/resumed/completed/cancelled/auto_stopped/auto_next/stop_*，before/after JSONB）。
+- V16 迁移：`followup_rule_history` 规则版本账本（规则新建/启停/删除留痕，ruleId=0 表示无规则的手动改动）。
+- `FollowupService`：page（view=today/next7/upcoming/open/paused/completed/cancelled/closed/overdue/all+date 覆盖+时长桶 overdue=1-3/4-7/8-30/31+）、detail、calendar、history、rules、create/reschedule/complete/pause/resume/cancel/bulk、createRules/updateRule/deleteRule、applyStopMatrixByCompany/ByContact、onSuppressionCreated、onSendAccepted、ensurePlanStarted、createNextTask、blockers、stopReasonFor、zone/today/atStart/atTen、autoCreateEnabled。
+- `FollowupController`：`GET /followup-history`（与 `/followups/history` 双路径）+ ruleId 过滤；`followup-rules` 全量契约（`RulesResponse` 含 openTasksKept/disabled/deleted）。
+- 跨模块钩子（均 try/catch 不回滚）：`CompanyService` leadStatus/archived → applyStopMatrixByCompany；`EmailSuppressionService.create` → onSuppressionCreated；`EmailSendService`/`EmailSendWorker` ACCEPTED → onSendAccepted + ensurePlanStarted。
+- Vue 契约对齐：平铺 `FollowupTaskFull`；`complete` → `{task,next}`；`resume` → `{task,movedToToday}`；日历 `days` 为 `Record<string, cell>`；停止矩阵 `tbd` 为字符串；规则/任务 ID 字符串化；规则历史事件首字母大写。
+
+### 完成标准执行结果
+
+- **F4 恢复**：`resume` 先查 blockers（归档/终态/抑制/无可联系邮箱/未处理回复）→ 非空 409 STATE_CONFLICT 带 blockers；逾期任务恢复回今日（`movedToToday=true`，`due_at`=今日 10:00 Owner 时区）；`FollowupFlowIntegrationTest.resumeReturnsOverdueTaskToToday` 通过。
+- **F7 完成与下一步**：`complete` EMAIL_SENT 需 `email_send_jobs.status='ACCEPTED'` 锚点（`findLatestSendJob`），重复 complete 幂等不新增历史；`next` 唯一（`uk_followup_open_rule` + DuplicateKeyException 兜底），重复完成不再生成；`FollowupFlowIntegrationTest.completeGeneratesSingleNextStep` 通过（链尾 `has("next")==false`）。
+- **幂等与并发**：`uk_followup_open_rule` 数据库级约束保证同规则只允许一个 open/paused；`complete` 走 `taskMapper.complete()==0` 幂等分支。
+- **停止矩阵**：公司 leadStatus→won/lost/do_not_contact、归档、联系人抑制/退订/退信 → 任务自动停止并写 `stop_reason`+历史；`FollowupFlowIntegrationTest.suppressionStopsTasksAndBlocksNewOnes` 通过（新建任务被拒、历史含 `stop:suppressed`）。
+- **跨时区**：`zone(ownerId)` 读 `owner_settings.followup.workingHours.timezone`（回落 followup.timezone → Asia/Shanghai）；今日/逾期边界按 Owner 时区计算；`FollowupFlowIntegrationTest.todayBoundaryUsesOwnerTimezone` 通过（LA 时区今日任务可见、上海时区不可见）。
+- **无可联系邮箱**：`blockers` 含「No business email on record—addresses are never guessed」，`canSend=false`。
+
+### 验证命令
+
+| 命令 | 环境 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| `.\mvnw.cmd -o verify` | `PCB_TEST_POSTGRES_URL=jdbc:postgresql://localhost:55432/postgres`，Temurin 21.0.13.1 | **BUILD SUCCESS，Tests run: 243, Failures: 0, Errors: 0, Skipped: 0** | 日志 `E:\AICache\j16_verify2.log`；J15 237 → J16 **+6 例**（`FollowupFlowIntegrationTest` 6）+ `FlywayMigrationPostgresTest` 增 V15/V16 断言（17 迁移） |
+| Q-31 SQL 对账 | 真实 PG，临时库 `j16_sql`（`followup_tasks_q31` 100 行） | 页查询 EXPLAIN = Limit→Sort(due_at,t.id)→Nested Loop Left Join→Seq Scan(owner_id+state 过滤)+Memoize→Index Scan companies/contacts；count = Aggregate→Nested Loop→Seq Scan | 分页 1/20/100 条实测返回 1/20/64（total=64）；每页固定 2 条 SQL（findPage+countPage），无 N+1；计划稳定 |
+| Q-22 并发完成 | `FollowupFlowIntegrationTest` | `complete` 后 `next` 唯一、重复 complete 幂等、历史计数正确 | 见完成标准 F7 |
+
+### 首跑失败与修复
+
+| 轮次 | 失败 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 编译轮 | 5 处编译错误 | `FollowupRuleHistory` 缺构造器、`Comparator` 未导入、`FollowupRuleView` record 组件数不匹配、`mapper.insert` 未写 id 列（雪花 ID 惯例） | 补构造器/导入、对齐 record、insert 显式写 id |
+| SQL 轮 | `BadSqlGrammarException` near ";" | `FollowupTaskMapper.resume` 的 `due_at = <if test...>` 在 MyBatis 静态 SQL 中双转义失效 | 改 `due_at = COALESCE(#{moveToToday}, due_at)` |
+| SQL 轮 | `findOpenByCompany/Contact` 列数不匹配 | SELECT 缺 `t.owner_id`、`t.completed_at` | 补两列对齐 TaskRow 21 参构造 |
+| 语义轮 | todayBoundary total=0 | `ensurePlanStarted` 用 JVM 默认时区建 due_at，today 视图按 Owner 时区过滤 | due_at 改用 `zone(ownerId)` |
+| 语义轮 | resume blockers 为空 | `blockers()` 缺「无可联系邮箱」分支（对齐 Vue mock blockersOf） | 增加 EMAIL+无邮箱分支 |
+| 语义轮 | ruleLifecycle/completeGenerates 失败 | EMAIL 规则步骤必须带 templateId；Day 0 不可编辑；链尾断言 `isNull()` 对 Jackson 丢弃的 null 误判 | 测试修正：补 templateId、取 records.get(1)、改 `has("next")` |
+| 语义轮 | resume 409/断言路径 | 归档后恢复需先重新 pause；ApiExceptionHandler 把 extras 放 `details` 而非 `data` | 测试修正：先 pause、断言改 `details.blockers` |
+
+### 遗留
+
+- **J14（API-12 IMAP 收件/回复/抑制）实际未执行**：`email_inbox_messages`（V11）无 in_reply_to/references/线程字段，回复停止矩阵只能按 `from_email` 关联 `contacts.email` + `status='UNHANDLED'` 实现；IMAP 真实回信入库与线程归并待 J14 补做。
+- Chrome F4/F7 UI 验证待前端联调（信封、blockers、canSend 字段已就绪）。
+- `followup_rules` 删除历史仅记录启停与删除；规则编辑历史（字段级 diff）未做，Vue mock 同口径。
+- Vue 侧 J16 适配（跟进页/规则页/历史页对平铺契约的适配）在 `front-vue` 工作区，需随该仓库单独提交。
+

@@ -143,6 +143,17 @@ public interface ContactMapper extends BaseMapper<Contact> {
             " AND archived_at IS NULL ORDER BY id LIMIT 1")
     Long findActiveCompanyByDomain(@Param("ownerId") Long ownerId, @Param("domain") String domain);
 
+    /** J16：某公司下的未归档联系人（停止矩阵复检、公司级级联停止用）。 */
+    @Select(SELECT_WITH_DERIVED + " WHERE ct.company_id = #{companyId} AND ct.owner_id = #{ownerId}" +
+            " AND ct.archived_at IS NULL ORDER BY ct.id")
+    List<Contact> findByCompany(@Param("ownerId") Long ownerId, @Param("companyId") Long companyId);
+
+    /** J16：按邮箱在 Owner 范围内找联系人（退订/退信/回复命中时定位受影响公司）。 */
+    @Select(SELECT_WITH_DERIVED + " WHERE ct.owner_id = #{ownerId}" +
+            " AND lower(ct.email) = lower(#{email}) AND ct.archived_at IS NULL" +
+            " ORDER BY ct.id LIMIT 1")
+    Contact findByOwnerAndEmail(@Param("ownerId") Long ownerId, @Param("email") String email);
+
     // ------------------------------------------------------------------ SQL 片段常量
 
     /** 列表行 + 派生列（公司与跨公司同邮箱）。 */
