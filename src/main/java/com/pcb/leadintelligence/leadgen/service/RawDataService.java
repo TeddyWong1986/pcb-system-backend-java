@@ -3,6 +3,7 @@ package com.pcb.leadintelligence.leadgen.service;
 import com.pcb.leadintelligence.auth.security.AuthenticatedOwner;
 import com.pcb.leadintelligence.crm.dto.CompanyCreatePayload;
 import com.pcb.leadintelligence.crm.service.CompanyService;
+import com.pcb.leadintelligence.datacenter.mapper.ImportBatchRowMapper;
 import com.pcb.leadintelligence.leadgen.domain.ImportBatch;
 import com.pcb.leadintelligence.leadgen.domain.RawRecord;
 import com.pcb.leadintelligence.leadgen.dto.LeadGenDtos.ImportBatchRequest;
@@ -13,6 +14,8 @@ import com.pcb.leadintelligence.leadgen.mapper.ImportBatchMapper;
 import com.pcb.leadintelligence.leadgen.mapper.RawRecordMapper;
 import com.pcb.leadintelligence.platform.error.BusinessException;
 import com.pcb.leadintelligence.platform.error.ErrorKey;
+import com.pcb.leadintelligence.platform.error.FieldErrorItem;
+import com.pcb.leadintelligence.platform.web.ErrorDetails;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -20,7 +23,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -44,17 +49,23 @@ public class RawDataService {
 
     private static final Logger log = LoggerFactory.getLogger(RawDataService.class);
 
+    /** 批次类型白名单（与 V9 {@code ck_import_batches_type} 一致）。 */
+    private static final Set<String> BATCH_TYPES = Set.of("RAW", "CSV", "EXCEL");
+
     private final RawRecordMapper rawRecordMapper;
     private final ImportBatchMapper importBatchMapper;
+    private final ImportBatchRowMapper importBatchRowMapper;
     private final CompanyService companyService;
     private final AuthenticatedOwner owner;
 
     public RawDataService(RawRecordMapper rawRecordMapper,
                           ImportBatchMapper importBatchMapper,
+                          ImportBatchRowMapper importBatchRowMapper,
                           CompanyService companyService,
                           AuthenticatedOwner owner) {
         this.rawRecordMapper = rawRecordMapper;
         this.importBatchMapper = importBatchMapper;
+        this.importBatchRowMapper = importBatchRowMapper;
         this.companyService = companyService;
         this.owner = owner;
     }
@@ -115,7 +126,7 @@ public class RawDataService {
             rawRecordMapper.updateById(row);
             log.info("原始记录关联到已有公司 owner={} rawId={} companyId={}", ownerId, rawId, holder);
             if (batchId != null) {
-                incrementBatchImported(batchId);
+                recordBatchOutcome(ownerId, batchId, row, "LINKED", holder);
             }
             return new RawImportResult("LINKED_EXISTING", holder, null);
         }
@@ -125,9 +136,34 @@ public class RawDataService {
         rawRecordMapper.updateById(row);
         log.info("原始记录已导入 owner={} rawId={} companyId={}", ownerId, rawId, companyId);
         if (batchId != null) {
-            incrementBatchImported(batchId);
+            recordBatchOutcome(ownerId, batchId, row, "CREATED", companyId);
         }
         return new RawImportResult("CREATED", companyId, null);
+    }
+
+    /**
+     * 批次账本回写（API-08.04 搜索入口）：行级结果 + 汇总计数。
+     *
+     * <p>之前这里只把 {@code imported} 加一，批次页看不到 created/linked、也没有逐行明细，
+     * 搜索入口与数据中心入口的导入历史口径因此不一致。现在两条入口都写
+     * {@code import_batch_rows}，批次详情页能查回每一行。
+     */
+    private void recordBatchOutcome(long ownerId, long batchId, RawRecord raw, String outcome, Long companyId) {
+        importBatchMapper.incrementOutcome(batchId, ownerId, outcome);
+        int rowNo = importBatchMapper.nextRowNo(ownerId, batchId);
+        String companyName = payloadString(raw.getPayload(), "companyName");
+        String label;
+        if (companyName != null) {
+            label = companyName;
+        } else if (raw.getResultId() != null) {
+            label = String.valueOf(raw.getResultId());
+        } else {
+            label = raw.getProvider();
+        }
+        importBatchRowMapper.insert(com.pcb.leadintelligence.datacenter.util.SnowflakeId.next(),
+                ownerId, batchId, rowNo, raw.getId(), label, outcome,
+                "CREATED".equals(outcome) ? "已创建公司" : "域名命中已有公司，已关联",
+                companyId, null, raw.getPayload(), OffsetDateTime.now());
     }
 
     /**
@@ -181,7 +217,7 @@ public class RawDataService {
         ImportBatch batch = new ImportBatch();
         batch.setId(nextId());
         batch.setOwnerId(ownerId);
-        batch.setType(request.type() == null ? "RAW" : request.type());
+        batch.setType(requireType(request.type()));
         batch.setLabel(request.label());
         batch.setTotal(request.total() == null ? 0 : request.total());
         batch.setImported(0);
@@ -190,6 +226,28 @@ public class RawDataService {
         log.info("导入批次已受理 owner={} batchId={} type={} total={}", ownerId, batch.getId(),
                 batch.getType(), batch.getTotal());
         return toBatchView(batch);
+    }
+
+    /**
+     * 批次类型受控校验（API-08.04）：V9 的 CHECK 只接受 {@code RAW|CSV|EXCEL}。
+     *
+     * <p>不在这里做别名映射——搜索入口与数据中心入口都发 {@code RAW}，CSV 文件导入发 {@code CSV}；
+     * 旧客户端的 {@code SEARCH_RESULTS}/{@code DATA_CENTER} 一律按 422 拒绝，
+     * 而不是让数据库 CHECK 抛成 500。
+     */
+    private String requireType(String type) {
+        if (type == null || type.isBlank()) {
+            return "RAW";
+        }
+        String normalized = type.trim().toUpperCase(Locale.ROOT);
+        if (!BATCH_TYPES.contains(normalized)) {
+            throw new BusinessException(ErrorKey.VALIDATION_FAILED, "type must be one of " + BATCH_TYPES,
+                    ErrorDetails.builder(ErrorKey.VALIDATION_FAILED.name())
+                            .fieldError("type", FieldErrorItem.INVALID_VALUE,
+                                    "type must be one of " + BATCH_TYPES)
+                            .build());
+        }
+        return normalized;
     }
 
     @Transactional(readOnly = true)
@@ -205,12 +263,6 @@ public class RawDataService {
     public ImportBatchView getBatch(long ownerId, long batchId) {
         ImportBatch batch = importBatchMapper.findByOwnerAndId(ownerId, batchId);
         return batch == null ? null : toBatchView(batch);
-    }
-
-    private void incrementBatchImported(long batchId) {
-        importBatchMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ImportBatch>()
-                .eq(ImportBatch::getId, batchId)
-                .setSql("imported = imported + 1"));
     }
 
     // ------------------------------------------------------------------
@@ -240,9 +292,22 @@ public class RawDataService {
                 batch.getId(),
                 batch.getType(),
                 batch.getLabel(),
-                batch.getTotal(),
+                batch.getTotal() == null ? 0 : batch.getTotal(),
                 batch.getImported() == null ? 0 : batch.getImported(),
-                batch.getCreatedAt());
+                batch.getCreatedAt(),
+                batch.getCreated() == null ? 0 : batch.getCreated(),
+                batch.getLinked() == null ? 0 : batch.getLinked(),
+                batch.getReview() == null ? 0 : batch.getReview(),
+                batch.getSkipped() == null ? 0 : batch.getSkipped(),
+                batch.getFailed() == null ? 0 : batch.getFailed(),
+                batch.getStatus(),
+                batch.getRuleVersion(),
+                batch.getFileName(),
+                batch.getEntity(),
+                batch.getSource(),
+                batch.getLicense(),
+                batch.getDelimiter(),
+                batch.getFinishedAt());
     }
 
     /** 原始记录 → 公司创建载荷（email 为 null 表示源不提供，不猜测）。 */

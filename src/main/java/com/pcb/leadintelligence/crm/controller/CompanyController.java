@@ -4,6 +4,9 @@ import com.pcb.leadintelligence.auth.security.AuthenticatedOwner;
 import com.pcb.leadintelligence.crm.dto.CompanyArchivePayload;
 import com.pcb.leadintelligence.crm.dto.CompanyCreatePayload;
 import com.pcb.leadintelligence.crm.dto.CompanyDetailDto;
+import com.pcb.leadintelligence.crm.dto.CompanyImportDtos.CompanyImportBatch;
+import com.pcb.leadintelligence.crm.dto.CompanyImportDtos.CompanyImportPayload;
+import com.pcb.leadintelligence.crm.dto.CompanyImportDtos.CompanyImportPreview;
 import com.pcb.leadintelligence.crm.dto.CompanyListQuery;
 import com.pcb.leadintelligence.crm.dto.CompanyRowDto;
 import com.pcb.leadintelligence.crm.dto.CompanySourcesDto;
@@ -12,6 +15,7 @@ import com.pcb.leadintelligence.crm.dto.CompanyUpdatePayload;
 import com.pcb.leadintelligence.crm.dto.CompanyUpdateResultDto;
 import com.pcb.leadintelligence.crm.dto.CompanyArchiveResultDto;
 import com.pcb.leadintelligence.crm.dto.ContactRowDto;
+import com.pcb.leadintelligence.crm.service.CompanyImportService;
 import com.pcb.leadintelligence.crm.service.CompanyService;
 import com.pcb.leadintelligence.crm.service.ContactService;
 import com.pcb.leadintelligence.platform.web.ApiResponse;
@@ -27,6 +31,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -43,12 +48,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class CompanyController {
 
     private final CompanyService companyService;
+    private final CompanyImportService companyImportService;
     private final ContactService contactService;
     private final AuthenticatedOwner authenticatedOwner;
 
-    public CompanyController(CompanyService companyService, ContactService contactService,
-                             AuthenticatedOwner authenticatedOwner) {
+    public CompanyController(CompanyService companyService, CompanyImportService companyImportService,
+                             ContactService contactService, AuthenticatedOwner authenticatedOwner) {
         this.companyService = companyService;
+        this.companyImportService = companyImportService;
         this.contactService = contactService;
         this.authenticatedOwner = authenticatedOwner;
     }
@@ -94,6 +101,23 @@ public class CompanyController {
     @Operation(summary = "公司详情（含阶段映射）")
     public ApiResponse<CompanyDetailDto> detail(@PathVariable("companyId") String companyId) {
         return ApiResponse.success(companyService.detail(authenticatedOwner, companyId));
+    }
+
+    @PostMapping("/import-preview")
+    @Operation(summary = "公司 CSV 预检（逐行判定 create/link/review/invalid，不写库）")
+    public ApiResponse<CompanyImportPreview> importPreview(
+            @RequestBody(required = false) CompanyImportPayload payload) {
+        return ApiResponse.success(
+                companyImportService.preview(authenticatedOwner.requireOwnerId(), payload));
+    }
+
+    @PostMapping("/batch-import")
+    @Operation(summary = "公司 CSV 批量导入（幂等，201；结果落 import_batches 账本）")
+    public ResponseEntity<ApiResponse<CompanyImportBatch>> batchImport(
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody(required = false) CompanyImportPayload payload) {
+        CompanyImportBatch result = companyImportService.batchImport(authenticatedOwner, idempotencyKey, payload);
+        return ResponseEntity.status(201).body(ApiResponse.created(result));
     }
 
     @PutMapping("/{companyId}")

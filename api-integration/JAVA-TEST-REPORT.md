@@ -1911,6 +1911,56 @@ Compose（仓库根 `compose.yaml`，非 git 仓库内文件）：`mock-upstream
 | 真实 Chrome | **9/9（2.2m）**：巡检新增 `/email/inbox`（零控制台错误 + request-id + axe + 四档宽度），`KNOWN_UNWIRED` 豁免清空 |
 | 缺口 | **未连真实 IMAP 服务器**（无可用账号）：`JakartaMailboxClient` 只覆盖编译与装配，业务闭环由固定消息夹具 + 假 `MailboxClient` 验证；附件不解析，正文只取纯文本（HTML 做最小标签剥离）；预检 `countUnhandled` 仍按 status 统计（含系统邮件），与收件箱 `UNHANDLED` 档（仅 REPLY）口径差异保持原行为 |
 
+## API-08.04 两套导入入口回归（Q-01/Q-12/Q-16）（2026-12-12）
+
+目标：把「搜索/采集结果导入」与「数据中心 CSV 导入」两条入口都验到真实 CRM 落库，并让导入历史页能查回逐行结果。证据目录 `E:\AICache\api08-logs`（`probe*.ps1`、`verify-api0804*.log`、`backend-8080.log`）。
+
+### 实测发现的契约缺口（修复前）
+
+| 入口 | 现象 |
+|---|---|
+| 搜索/采集 | `POST /imports` 发 `type=SEARCH_RESULTS` → **500 INTERNAL_ERROR**（V9 的 CHECK 只允许 `RAW\|CSV\|EXCEL`，且未映射成受控 4xx）；批次只有 `imported` 计数，没有行级结果，导入历史页看不到 created/linked |
+| 数据中心 CSV | `POST /companies/import-preview`、`POST /companies/batch-import` **后端完全没实现**（Vue 停在 Mock 契约）；`importRawRecord` 把批次号放 body `{importId}`，后端只读 query `batchId` → 批次计数丢失 |
+| 导入历史 | `GET /imports` 返回裸数组（Vue 期望 `{records,total,stats}`）；`ImportBatchView` 只有 6 个字段；批次详情没有 rows |
+| 账本 | `import_batches` **从未有** `created/linked/review/skipped/failed` 列，而 J12 的 `insertFull`/`updateStats` 一直按这些列写入 → 任何批次汇总回写都会 500（含 `POST /imports/{batchId}/process`） |
+| 雪花 ID | 批次/公司/案件 ID 以 JSON number 下发，浏览器 `JSON.parse` 丢精度（如 `874058042819628201` → `…200`），批次抽屉与公司链接会指向不存在的 ID |
+
+### 交付
+
+| 项 | 内容 |
+|---|---|
+| 迁移 | `V23__import_batch_outcome_counts.sql`：`import_batches` 增补 `created/linked/review/skipped/failed`（`INT NOT NULL DEFAULT 0`，增量无损） |
+| 搜索入口 | `POST /imports` 类型白名单 `RAW\|CSV\|EXCEL`（缺省 `RAW`），其它值 422 `VALIDATION_FAILED` + `fieldErrors[].field=type`；`POST /raw-data/{rawId}/import?batchId=` 现在同时写 `import_batch_rows`（行号、outcome、companyId、原始 payload）并按 outcome 累加 `created/linked`，累计到 `total` 时批次置 `COMPLETED` |
+| 数据中心入口 | 新增 `CompanyImportService` + `POST /api/v1/companies/import-preview`（只读：逐行 create/link/review/invalid + 样例 + 未识别列 + 规则版本）与 `POST /api/v1/companies/batch-import`（`Idempotency-Key` 头缺省回落 body，同键同体重放 `replayed=true`，同键异体/并发 409）；判定顺序与 J12 管道一致：域名命中 → link（只补来源记录）、归一名称命中 → review（建 `duplicate_review_cases` INCOMING 案件，不自动关联）、否则 create（公司 + `company_sources` + `company.created` 审计）；行级结果落 `import_batch_rows`，批次 type=CSV / entity=Companies |
+| 视图 | `ImportBatchView` 追加 created/linked/review/skipped/failed/status/ruleVersion/fileName/entity/source/license/delimiter/finishedAt；两条 SELECT 补齐对应列；`ImportBatchView.id`、`RawImportResult.companyId/similarCompanyId`、`ImportBatchRowView.rawId/companyId/caseId`、`CompanyImportBatch.id` 改用 `ToStringSerializer`（与 followup 同约定，避免前端精度丢失） |
+| Vue | `datacenter.ts`：裸数组 → 分页信封（`total/page/size/stats`，统计为当前页聚合）、批次详情补 `GET /imports/{id}/rows`、批次号改 query、类型统一 `RAW/CSV/EXCEL`（i18n 标签、Mock、种子同步）；`ImportBatchDrawer` 的加载 watch 加 `immediate`（深链接 `?batch=` 首次挂载即加载）；`ImportRowView.companyId` 改字符串（雪花 ID 原样透传） |
+
+### 用例
+
+| 类 | 覆盖 |
+|---|---|
+| `CompanyImportHttpTest`（新增 6） | `SEARCH_RESULTS` → 422（不是 500）；`RAW` 受理且视图带 0 计数；预检 5 行 = create/link/review/invalid(2) 且**公司数与批次数都不变**（只读）；批量导入写账本 + 5 行逐行 outcome + 只建 1 家公司 + 1 个复核案件 + 批次汇总与行级一致；同键重放同批次 `replayed=true` 且不重复建公司；缺 license → 422 |
+| `RawDataImportHttpTest`（6，扩展 1） | 搜索入口批次：`imported=2`、`created=1`、`linked=1`、`GET /imports/{id}/rows` 两行 CREATED/LINKED |
+| `FlywayMigrationPostgresTest` | 补 V23 断言与历史版本数 23 |
+| `tests/unit/datacenter/import-wire.spec.ts`（新增 5，Vue） | 裸数组 → 分页信封与计数派生、详情补 `/rows`、`importRawRecord` 走 `?batchId=`、`batch-import` 计数映射、类型发 `RAW` |
+| `tests/e2e-real/api0804-import-entries.spec.ts`（新增 2，真实 Chrome） | ①入口 A：psql 播 `searches`+`crawl_tasks`+`raw_data` 夹具 → `POST /imports`(RAW) → `POST /raw-data/{id}/import?batchId=` → 公司/来源/批次账本 psql 对账 → 导入历史页抽屉 1 行 CREATED；②入口 B：导入历史页 → 选文件 → 服务端预检 → 确认 → 抽屉 2 行（Created/Failed）+ `created=1,failed=1,PARTIAL_SUCCESS` psql 对账；两条均断言零控制台错误，用完清理夹具 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 后端 `mvnw.cmd -B -o verify` | **BUILD SUCCESS，320/320**（J14 的 314 例保持通过，本轮 +6） |
+| Vue | `typecheck` 0；Vitest **44 文件 / 462 用例**；`build`（VITE_USE_MOCK=false）/`check:no-mock`（223 文件）/`check:bundle`（line/bar/pie）/`i18n:check`（0 缺失 0 多余 0 裸英文）全部退出 0 |
+| 真实 Chrome | `playwright.real.config.ts` **11/11（2.4m）**：新增 2 条 + J24 五条 + J08/M1 + J20 交易 + 重启持久化全部通过 |
+| 运行时 | 后端 8080（`APP_ROLE=api`，库 `pcb_j24_e2e`）启动日志 `Migrating schema "public" to version "23 - import batch outcome counts"` → `Successfully applied 1 migration`，`/actuator/health` 200 |
+
+### 缺口
+
+- 数据中心其余页面（原始记录列表、清洗、疑似重复）仍按 Mock 形状调用 `/normalized-data*`、`/duplicate-reviews*`、`/data/normalize`、`/companies/deduplicate`，后端真实路径是 `/normalized*`、`/duplicate-review*`、`/imports/{batchId}/process`；本轮只对齐「两套导入入口 + 导入历史」，其余页面属 API-08.01～08.03 的 Vue 适配，未在本次范围内改动。
+- 导入历史列表的 `stats` 是当前页聚合（后端没有全量统计端点），翻页后卡片数字随页变化。
+- CSV 行不写 `raw_data`（`raw_data.task_id NOT NULL` 且 FK 到采集任务），因此 CSV 入口的溯源在 `company_sources.import_id` + 批次账本，而不是原始记录层。
+
+
 
 
 

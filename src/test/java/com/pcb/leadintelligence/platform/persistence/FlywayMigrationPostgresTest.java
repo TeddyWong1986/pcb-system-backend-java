@@ -223,10 +223,19 @@ class FlywayMigrationPostgresTest {
         assertThat(history).anyMatch(entry -> entry.startsWith("22\t")
                 && entry.contains("email imap inbox reply suppression"));
 
+        // V23（API-08.04）：导入批次账本的逐行结果汇总列（J12 的 insertFull/updateStats 依赖）。
+        assertThat(columnExists("import_batches", "created")).isTrue();
+        assertThat(columnExists("import_batches", "linked")).isTrue();
+        assertThat(columnExists("import_batches", "review")).isTrue();
+        assertThat(columnExists("import_batches", "skipped")).isTrue();
+        assertThat(columnExists("import_batches", "failed")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("23\t")
+                && entry.contains("import batch outcome counts"));
+
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(22);
+        assertThat(migrationHistory()).hasSize(23);
     }
 
     // ---- V20（J22）：同一封邮件只能建一张 RFQ -------------------------------

@@ -3,6 +3,9 @@ package com.pcb.leadintelligence.leadgen.dto;
 import java.time.OffsetDateTime;
 import java.util.List;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 /**
  * Lead Generation 模块对外 DTO（J11，API-07.01～07.04）。
  *
@@ -214,8 +217,8 @@ public final class LeadGenDtos {
      * CREATED / LINKED_EXISTING / SENT_TO_REVIEW / ALREADY_IMPORTED / ALREADY_IN_REVIEW。
      */
     public record RawImportResult(String outcome,
-                                  Long companyId,
-                                  Long similarCompanyId) {
+                                  @JsonSerialize(using = ToStringSerializer.class) Long companyId,
+                                  @JsonSerialize(using = ToStringSerializer.class) Long similarCompanyId) {
     }
 
     /** 导入批次请求（{@code total} 是受理时的计划数）。 */
@@ -224,12 +227,30 @@ public final class LeadGenDtos {
                                      Integer total) {
     }
 
-    /** 导入批次视图。 */
-    public record ImportBatchView(Long id,
+    /** 导入批次视图。
+     *
+     * <p>API-08.04：补齐逐行结果汇总（created/linked/review/skipped/failed）与文件/来源口径，
+     * 使导入历史页与批次详情页能直接查回真实结果；原有 6 个字段语义不变（追加在尾部，
+     * 对既有调用方兼容）。
+     */
+    public record ImportBatchView(@JsonSerialize(using = ToStringSerializer.class) Long id,
                                   String type,
                                   String label,
                                   int total,
                                   int imported,
-                                  OffsetDateTime createdAt) {
+                                  OffsetDateTime createdAt,
+                                  int created,
+                                  int linked,
+                                  int review,
+                                  int skipped,
+                                  int failed,
+                                  String status,
+                                  String ruleVersion,
+                                  String fileName,
+                                  String entity,
+                                  String source,
+                                  String license,
+                                  String delimiter,
+                                  OffsetDateTime finishedAt) {
     }
 }

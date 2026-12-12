@@ -48,6 +48,20 @@ public class ImportBatch {
 
     private String ruleVersion;
 
+    // ---- V10/V18 账本扩展：文件与来源口径（导入历史页展示） ----
+
+    private String fileName;
+
+    private String entity;
+
+    private String source;
+
+    private String license;
+
+    private String delimiter;
+
+    private OffsetDateTime finishedAt;
+
     public Long getId() {
         return id;
     }
@@ -158,5 +172,53 @@ public class ImportBatch {
 
     public void setRuleVersion(String ruleVersion) {
         this.ruleVersion = ruleVersion;
+    }
+
+    public String getFileName() {
+        return fileName;
+    }
+
+    public void setFileName(String fileName) {
+        this.fileName = fileName;
+    }
+
+    public String getEntity() {
+        return entity;
+    }
+
+    public void setEntity(String entity) {
+        this.entity = entity;
+    }
+
+    public String getSource() {
+        return source;
+    }
+
+    public void setSource(String source) {
+        this.source = source;
+    }
+
+    public String getLicense() {
+        return license;
+    }
+
+    public void setLicense(String license) {
+        this.license = license;
+    }
+
+    public String getDelimiter() {
+        return delimiter;
+    }
+
+    public void setDelimiter(String delimiter) {
+        this.delimiter = delimiter;
+    }
+
+    public OffsetDateTime getFinishedAt() {
+        return finishedAt;
+    }
+
+    public void setFinishedAt(OffsetDateTime finishedAt) {
+        this.finishedAt = finishedAt;
     }
 }

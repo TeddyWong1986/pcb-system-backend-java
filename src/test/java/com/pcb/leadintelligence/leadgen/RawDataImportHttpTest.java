@@ -184,6 +184,18 @@ class RawDataImportHttpTest {
         assertThat(data.get("total").asInt()).isEqualTo(3);
         // imported 只计真正推进 CRM 的（CREATED + LINKED_EXISTING），人工复核不算。
         assertThat(data.get("imported").asInt()).isEqualTo(2);
+        // API-08.04：搜索入口也写逐行结果，批次页能看到 created/linked 而不是只有 imported。
+        assertThat(data.get("created").asInt()).isEqualTo(1);
+        assertThat(data.get("linked").asInt()).isEqualTo(1);
+
+        MvcResult rows = mockMvc.perform(get("/api/v1/imports/" + batchId + "/rows")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode rowData = json(rows).get("data");
+        assertThat(rowData).hasSize(2);
+        assertThat(rowData.get(0).get("outcome").asText()).isEqualTo("CREATED");
+        assertThat(rowData.get(1).get("outcome").asText()).isEqualTo("LINKED");
     }
 
     @Test

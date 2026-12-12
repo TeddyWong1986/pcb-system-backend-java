@@ -81,7 +81,7 @@
 | API-08.01 | 实现 Raw、标准化映射、更正/审核版本和来源追踪 | Q-16 | 后端已完成（J12）：`raw_data` + `normalized_versions` + 来源回溯；Vue 数据中心回归待前端任务 |
 | API-08.02 | 实现批次、CSV 预检、分行执行和失败明细 | Q-11、Q-15 | 后端已完成（J12）：`import_batches` + `import_batch_rows`（STORED/SKIPPED/FAILED + rejected_reason）+ `ImportPipelineService` |
 | API-08.03 | 实现疑似重复人工处置、合并确认和归属/历史审计 | Q-09、Q-16 | 后端已完成（J12）：`duplicate_review_cases` + `duplicate_decisions` + MERGE_B 归档/merged_into + 审计事件 |
-| API-08.04 | 统一搜索/数据中心重叠契约，验证导入到 CRM 的两套入口 | Q-01、Q-12、Q-16 | 进行中（J12 后端契约统一；Vue 两套入口回归待前端任务） |
+| API-08.04 | 统一搜索/数据中心重叠契约，验证导入到 CRM 的两套入口 | Q-01、Q-12、Q-16 | 已完成：两条入口都落 `companies` 且共用 `import_batches`/`import_batch_rows` 账本。①搜索/采集入口：`POST /imports` 类型受控（V9 CHECK 只收 RAW/CSV/EXCEL，旧值 `SEARCH_RESULTS` 由 500 变为 422），`POST /raw-data/{rawId}/import?batchId=` 逐条回写 created/linked + 行级结果；②数据中心 CSV 入口：新增 `POST /companies/import-preview`（只读判定 create/link/review/invalid）与 `POST /companies/batch-import`（`Idempotency-Key` 幂等，同键重放 replayed=true）。V23 补齐 `import_batches` 的 created/linked/review/skipped/failed 计数列（J12 的 `insertFull`/`updateStats` 早已按这些列写入，缺列导致批次汇总必然 500）。Vue 侧 `datacenter.ts` 把裸数组映射成分页信封、批次号改走 query、类型统一为 RAW/CSV/EXCEL。证据：`CompanyImportHttpTest`(6) + `RawDataImportHttpTest`(6) + `tests/unit/datacenter/import-wire.spec.ts`(5) + `tests/e2e-real/api0804-import-entries.spec.ts`（真实 Chrome 两入口，含 psql 对账） |
 
 ## API-09 海关交易
 

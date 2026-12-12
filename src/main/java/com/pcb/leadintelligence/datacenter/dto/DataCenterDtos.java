@@ -4,6 +4,9 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 /**
  * 数据中心统一视图 DTO（J12，API-CONTRACT §3.2 标准化/去重/导入批次）。
  *
@@ -57,8 +60,12 @@ public final class DataCenterDtos {
     }
 
     /** 批次行级账本视图（GET /imports/{batchId}/rows）。 */
-    public record ImportBatchRowView(int rowNo, Long rawId, String label, String outcome,
-                                     String message, Long companyId, Long caseId,
+    public record ImportBatchRowView(int rowNo,
+                                     @JsonSerialize(using = ToStringSerializer.class) Long rawId,
+                                     String label, String outcome,
+                                     String message,
+                                     @JsonSerialize(using = ToStringSerializer.class) Long companyId,
+                                     @JsonSerialize(using = ToStringSerializer.class) Long caseId,
                                      Map<String, Object> values, OffsetDateTime createdAt) {
     }
 }
