@@ -1,5 +1,6 @@
 package com.pcb.leadintelligence;
 
+import com.pcb.fixture.MockUpstreamApplication;
 import com.pcb.leadintelligence.platform.role.RunRole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 后端唯一启动入口。同一个 Java 产物按 {@code app.role} 承担 API、Worker 或迁移角色。
+ * 后端唯一启动入口。同一个 Java 产物按 {@code app.role} 承担 API、Worker、采集、迁移或夹具角色。
  *
  * <p>角色必须在 Spring 上下文刷新前确定，因为 Worker 与迁移角色不需要 Servlet 容器。
  * 角色来源优先级：命令行 {@code --app.role=...} → 系统属性/环境变量（{@code app.role} /
@@ -23,7 +24,8 @@ import java.util.List;
  * <p>非 API 角色会自动追加同名 profile（{@code worker} / {@code migration}），把该角色的
  * 专属配置（常驻、只跑 Flyway、不暴露 HTTP）绑在角色上而不是绑在部署脚本上——少一处可以写错的地方。
  * API 角色不追加 profile，因此默认落在骨架 profile {@code local}；生产环境用
- * {@code SPRING_PROFILES_ACTIVE=prod} 覆盖。
+ * {@code SPRING_PROFILES_ACTIVE=prod} 覆盖。夹具角色（{@code mock-upstream}）改用
+ * {@link MockUpstreamApplication} 启动，只装配夹具控制器，见 {@link #applicationSourceFor}。
  *
  * <p>迁移角色启动后会**显式退出**并给出退出码：Compose / K8s 的 Job 靠退出码判定迁移成败，
  * 依赖「上下文自然结束」既不可读也不可靠。
@@ -44,10 +46,10 @@ public class PcbLeadIntelligenceApplication {
     private static final String INIT_OWNER_NAMESPACE = "--app.init-owner";
 
     public static void main(String[] args) {
-        SpringApplication application = new SpringApplication(PcbLeadIntelligenceApplication.class);
         String[] normalizedArgs = normalizeInitOwnerArgs(args);
         boolean initOwner = isInitOwner(normalizedArgs);
         RunRole role = resolveRole(normalizedArgs);
+        SpringApplication application = new SpringApplication(applicationSourceFor(role));
         application.setWebApplicationType(initOwner ? WebApplicationType.NONE : webApplicationTypeFor(role));
         String[] profiles = additionalProfilesFor(role);
         if (profiles.length > 0) {
@@ -104,7 +106,21 @@ public class PcbLeadIntelligenceApplication {
     }
 
     static WebApplicationType webApplicationTypeFor(RunRole role) {
-        return role == RunRole.API ? WebApplicationType.SERVLET : WebApplicationType.NONE;
+        return role == RunRole.API || role == RunRole.MOCK_UPSTREAM
+                ? WebApplicationType.SERVLET
+                : WebApplicationType.NONE;
+    }
+
+    /**
+     * 启动源：夹具角色用只扫一个包的 {@link MockUpstreamApplication}，其余角色共用一个入口。
+     *
+     * <p>角色必须在这里就决定启动源，因为组件扫描范围是注解上的静态声明，
+     * 进了 Spring 上下文就没有「先扫描再回退」的机会。
+     */
+    static Class<?> applicationSourceFor(RunRole role) {
+        return role == RunRole.MOCK_UPSTREAM
+                ? MockUpstreamApplication.class
+                : PcbLeadIntelligenceApplication.class;
     }
 
     static String[] additionalProfilesFor(RunRole role) {

@@ -1,15 +1,10 @@
-# 仿真上游角色（J11 M2）：无数据库、无 Kafka，只暴露 REST 夹具。
+# 仿真上游角色（J11 M2）：无数据库、无 Redis、无鉴权，只暴露 REST 夹具。
+#
+# 装配范围由 MockUpstreamApplication 的 scanBasePackages 与 exclude 决定（J26 修 L2）；
+# 本文件只保留进程级参数，避免同一件事在注解和 YAML 里各写一份。
 spring:
   main:
-    web-application-type: servlet
     keep-alive: false
-  flyway:
-    enabled: false
-  # 夹具进程不需要数据源：没有 datasource 配置，启动即失败也宁可不在这里连库。
-  autoconfigure:
-    exclude:
-      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
-      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
 
 server:
   port: ${MOCK_UPSTREAM_PORT:8090}
