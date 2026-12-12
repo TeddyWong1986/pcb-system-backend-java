@@ -1826,4 +1826,57 @@ smoke 明细：health/liveness/readiness 均 UP；CSRF cookie `Path=/api/v1/auth
 
 J14 IMAP（Inbox 404、Q-19/Q-21 阻塞）、Kafka 故障注入与积压指标、镜像 digest/Compose 容器态（Q-28）、K8s 演练（Q-29）、外部供应商（Q-27）、Linux 环境复跑。
 
+## J26 发布基线冻结与夹具角色修复（2026-12-12）
+
+目标：清掉 J25 遗留里两件会挡住发布的事——L2（`--app.role=mock-upstream` 起不来、Compose 探针路径不一致）与 L5（`front-vue` 工作区有未提交改动，发布产物来源不可复现）。证据目录 `E:\AICache\j26-logs`。
+
+### L2：夹具角色启动失败
+
+| 项 | 内容 |
+|---|---|
+| 复现 | `java -jar target\pcb-lead-intelligence.jar --app.role=mock-upstream` → **退出码 1**，`APPLICATION FAILED TO START`：`Parameter 0 of constructor in AiRunService required a bean of type 'AiRunMapper' that could not be found`（证据 `j26-logs\mock-upstream-repro.log`） |
+| 根因 | `application-mock-upstream.yml` 只排除了 `DataSourceAutoConfiguration`/`FlywayAutoConfiguration`，但入口 `PcbLeadIntelligenceApplication` 仍扫描整个 `com.pcb.leadintelligence`，业务 Service 照常装配并索要 Mapper |
+| 方案（A：按包裁剪扫描） | 新增 `com.pcb.fixture.MockUpstreamApplication`：`scanBasePackages=com.pcb.leadintelligence.leadgen.mock`，并排除 DataSource/Flyway/Redis/Security/UserDetailsService/ManagementWebSecurity 自动配置；`main()` 按角色选启动源（`applicationSourceFor`），`webApplicationTypeFor` 对夹具角色返回 SERVLET |
+| 为什么安全链也要排 | 夹具在内网且不需要鉴权；Spring Security 默认链会给夹具自带的 `/health` 加 401，探针随之永远失败。管理端口的默认安全链必须一起排除，否则它向已被排除的 `HttpSecurity` 取依赖会直接启动失败（本轮踩到并修掉） |
+| 为什么启动源放在业务扫描根之外 | `@SpringBootApplication` 同时是 `@Configuration`：若放在 `com.pcb.leadintelligence` 下，会被 API/Worker 进程当普通配置类扫到，那份 `exclude` 会把数据源自动配置一起关掉。本轮先用包内位置验证过该回归（migration 角色随即报同一个 `AiRunMapper` 错误），已用单测 `fixtureApplicationSourceStaysOutsideTheBusinessScanRoot` 固化 |
+
+角色启动矩阵（同一 jar、真实 PostgreSQL 16 @55432/pcb_j24_e2e、Redis 5 @6379；明细 `j26-logs\roles-matrix.txt`）：
+
+| 角色 | 结果 | 证据 |
+|---|---|---|
+| api | 8080 起，`/actuator/health/readiness` → 200 `UP` | `role-api.log` |
+| worker | `Started in 12.43s`，进程存活 | `role-worker.log` |
+| collector | `Started in 12.59s`，进程存活 | `role-collector.log` |
+| migration | `Successfully validated 21 migrations`、`Schema "public" is up to date`，**退出码 0** | `role-migration.log` |
+| mock-upstream | `Started in 6.32s`；`/health` → 200 `{"status":"UP"}`；`/actuator/health` → 200 `UP`（含 liveness/readiness 组）；`/search?keyword=pcb&country=CN&limit=2` → 200 两条确定性记录；日志无 Hikari/Redis/MyBatis 初始化 | `role-mock-upstream.log` |
+
+Compose（仓库根 `compose.yaml`，非 git 仓库内文件）：`mock-upstream.healthcheck` 由 `/health` 改为 `/actuator/health`（控制器路径会随代码改名而失效，Actuator 标准路径不会），`worker`/`collector` 的 `depends_on` 补 `mock-upstream: service_healthy`。**本机无容器运行时**：只做 YAML 静态核对（`yaml.safe_load` 解析 10 个服务通过、profile/healthcheck/depends_on 逐项断言），容器态仍记「未执行」。
+
+### L5：front-vue 发布基线
+
+| 项 | 内容 |
+|---|---|
+| 处置 | 106 项改动分类：31 个已跟踪源码 + 7 个交付新增（`src/api/session.ts`、`src/api/errorText.ts`、`scripts/real-entry.mjs`、`Dockerfile`、`.dockerignore`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`）**提交**；67 项本机调试产物（截图/日志/一次性排查脚本/校验输出）通过 `.git/info/exclude` 排除，不入库 |
+| 提交 | `c8c8206`（front-vue），提交后 `git status --porcelain` 为空 |
+| 为什么必须先提交 | 这些改动正是 J24/J25 实际验证过的状态：未提交时 `src/api/http.ts` 引用的 `session.ts`/`errorText.ts` 不在版本库，从 HEAD 无法构建出同一产物 |
+| 可复现性 | 提交前后各跑一次 `VITE_USE_MOCK=false npm run build`，dist **224 个文件**、manifest SHA-256 均为 `f82b7c55…33276`（`j26-logs\dist-manifest.txt`、`dist-manifest-rebuild.txt`）；`index.html` SHA-256 `33d65d90…2965d`（1,154 B） |
+
+### 回归结果（同一构建）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 后端 `mvnw.cmd -B -o verify` | **BUILD SUCCESS，300/300**（298 + 本批新增 2 例：夹具启动源选择、启动源包位置守卫） | `j26-logs\backend-verify.log` |
+| Vue `typecheck` / `test` | 退出 0；**43 文件 / 457 用例通过** | — |
+| Vue `build` / `check:no-mock` / `check:bundle` / `i18n:check` | 全部退出 0（no-mock 223 文件；bundle 仅 line/bar/pie；i18n 0 缺失/0 多余/0 裸英文） | — |
+| 真实 Chrome E2E | **9/9 通过（2.0m）**，退出码 0：contract-sql-check、J20 交易、J24 页面巡检（四档宽度/控制台/request-id/axe）、失败态与重试、深链鉴权回跳、中英双语与键盘、列表与库对账、M1 全链路、重启持久化 | `j26-logs\chrome-real2.log` |
+| 基线指纹 | backend `f530778`、jar 73,048,826 B / SHA-256 `F8101164…FC0F4`；front-vue `c8c8206`；Flyway V21、失败记录 0 | `j26-logs\baseline.txt` |
+
+### 遗留（J26 未覆盖）
+
+1. **J14（IMAP 收件/回复/抑制）仍未交付**：Inbox 页与 Q-19/Q-21 保持阻塞，与 J24/J25 结论一致。
+2. **容器态未取证**：Compose 只做静态核对；镜像 digest（Q-28）、容器态 smoke、K8s 演练（Q-29）、Linux 复跑仍待有运行时的环境。
+3. **Playwright 真实 E2E 与后端进程必须同会话启动**：本机验证时用 `Start-Process` 起后端、下一条命令再跑 Playwright 会因进程树随命令结束被回收而报 `ECONNREFUSED`（本轮复现并改为「同一条命令内先起后端、跑完再停」）。
+4. **`front-vue` 的 67 项调试产物仍在工作副本内**（已排除、不入库），需要清理时可另行确认后删除。
+
+
 

@@ -1,20 +1,21 @@
-# 发布验收与运维交接（J25 / API-21.01～21.04）
+# 发布验收与运维交接（J25 / API-21.01～21.04，J26 更新基线）
 
-日期：2026-12-12（America/Los_Angeles）｜执行：Lead｜依据：J24 全量回归结论 + 本次预发等价验证
+日期：2026-12-12（America/Los_Angeles）｜执行：Lead｜依据：J24 全量回归结论 + J25 预发等价验证 + J26 基线冻结（`f530778` / `c8c8206`）
 
 ## 1. 发布结论
 
 **有条件发布（限 M1 核心链路）**。
 
-理由：M1～M3 主链路（登录/公司/联系人/邮箱账号与模板/预览审批/发送受理/跟进/销售/交易/分析/AI 设置）在同一构建上通过后端全量 298/298、Vue 457 用例、Mock E2E 38/38、真实 Chrome 9/9、预发 smoke 15/16（唯一不一致为检查脚本口径，见 §5）、备份恢复与回退实测、压测 5/5。**不具备**无条件发布条件的项：
+理由：M1～M3 主链路（登录/公司/联系人/邮箱账号与模板/预览审批/发送受理/跟进/销售/交易/分析/AI 设置）在同一构建上通过后端全量 300/300（J26 复跑）、Vue 457 用例、Mock E2E 38/38、真实 Chrome 9/9（J26 复跑）、预发 smoke 15/16（唯一不一致为检查脚本口径，见 §5）、备份恢复与回退实测、压测 5/5。**不具备**无条件发布条件的项：
 
 | 前置条件 | 责任方 | 说明 |
 |---|---|---|
 | C1 明确对外范围：**Inbox（IMAP 收件/回复/抑制重检）不在本次发布** | 产品 + Owner | J14 未执行：`GET /api/v1/emails`、`POST /api/v1/emails/sync` 无实现，Inbox 页呈失败态（J24/Q-33 已显式豁免） |
 | C2 提供生产凭据与密钥：JWT 私钥、SMTP/IMAP 账号、DB/Redis 口令、`AUTH_ALLOWED_ORIGINS` | OPS | 当前 `app.auth.jwt.private-key` 未配置时会生成临时密钥，重启即全员掉线（本轮日志已复现该 WARN） |
 | C3 确认部署形态：进程直部署（本次已验）或容器（**未验**：镜像 digest、Compose 容器态、K8s 演练均未执行） | OPS | 若走容器，需先补 Q-28/Q-29 与 digest 取证 |
-| C4 M2 夹具环境修复或暂不使用 `--app.role=mock-upstream` | 后端 | 该角色启动失败（`AiRunMapper` 无 bean），Compose 中其 healthcheck 路径 `/health` 也与 `/actuator/health` 不一致 |
 | C5 外部供应商验收按 Q-27 记为「无」 | Owner | 无授权账号，本轮未做任何供应商真实验证，不得对外宣称已对接 |
+
+C4（M2 夹具）已于 **J26 关闭**：`--app.role=mock-upstream` 改为独立启动源（只扫 `leadgen.mock`、不连库/Redis、无鉴权），5 个角色实测可起、migration 退出码 0；Compose 夹具探针改 `/actuator/health` 并补齐 `worker`/`collector` 依赖。容器态仍未验（并入 C3）。
 
 发布放行判定人：Owner；技术放行：Lead；运维执行：OPS。回滚判定权同在 Owner。
 
@@ -22,11 +23,12 @@
 
 | 组件 | 值 | 取证 |
 |---|---|---|
-| backend 提交 | `909e746`（2026-12-12T00:45:04-08:00） | `E:\AICache\j25-logs\git-backend.txt` |
-| backend jar | SHA-256 `4B3707CD…E831AD`，73,047,672 B | `j25-logs\jar.txt` |
-| front-vue 提交 | `d2c16d4`（2026-12-12T00:45:12-08:00） | `j25-logs\git-front.txt` |
-| **front-vue 工作区** | **仍有未提交改动（发布基线不可完全复现）** | 见 §9 遗留 L5 |
-| Flyway 最高版本 | V21（`flyway_schema_history` 全部 success） | `j25-logs\flyway.txt` |
+| backend 提交 | `f530778`（J26 代码基线；其后仅有 `api-integration/*.md` 文档提交，不改变 jar） | `E:\AICache\j26-logs\baseline.txt` |
+| backend jar | SHA-256 `F8101164…EDFC0F4`，73,048,826 B | `j26-logs\baseline.txt` |
+| front-vue 提交 | `c8c8206`（J26，2026-12-12） | 同上 |
+| front-vue 工作区 | **干净**（`git status --porcelain` 为空；本机调试产物经 `.git/info/exclude` 排除，不入库） | `j26-logs\baseline.txt` |
+| Web 产物 dist | 224 个文件；manifest SHA-256 `f82b7c55…33276`；`index.html` `33d65d90…2965d`（1,154 B）；提交前后两次构建哈希一致 | `j26-logs\dist-manifest.txt`、`dist-manifest-rebuild.txt` |
+| Flyway 最高版本 | V21（`flyway_schema_history` 全部 success，失败记录 0） | `j26-logs\baseline.txt` |
 | OpenAPI 契约 | `contracts/openapi/pcb-v1.yaml` | 合约脚本随 verify 运行 |
 | 部署清单 | `deploy/k8s/base`（deployment/service/ingress/configmap/secret模板 + migrate Job）、`overlays/staging`、`overlays/prod` | 目录 |
 | 镜像 digest | **未执行**（本机无容器运行时） | 有环境时：`docker buildx imagetools inspect <ref>` / `crane digest <ref>` |
@@ -112,10 +114,10 @@
 | 编号 | 事项 | 影响 | 责任 | 计划版本 |
 |---|---|---|---|---|
 | L1 | J14（IMAP 收件/回复/抑制重检）未交付 | Inbox 不可用；Q-19/Q-21 阻塞；`replies/bounced` 口径受限 | 后端 | 待排 |
-| L2 | `--app.role=mock-upstream` 启动失败 + Compose healthcheck 路径不一致 | M2 夹具容器不可用 | 后端（需动根 `compose.yaml`） | 待排 |
+| ~~L2~~ | ~~`--app.role=mock-upstream` 启动失败 + Compose healthcheck 路径不一致~~ **已于 J26 关闭**：独立启动源 + 探针改 `/actuator/health` + 采集依赖补齐 | 无（容器态仍并入 L3） | 后端 | 已关闭 |
 | L3 | 镜像 digest、Compose 容器态（Q-28）、K8s 演练（Q-29）未执行 | 容器化发布未取证 | OPS | 发布形态确定后 |
 | L4 | 外部供应商验收（Q-27）、Kafka 积压指标未执行 | 无对外承诺依据 | Owner / 后端 | 待授权 |
-| L5 | `front-vue` 工作区仍有未提交改动（发布产物来源需冻结） | 发布基线不可复现 | 前端 + Lead | **发布前必须清零** |
+| L5 | ~~`front-vue` 工作区仍有未提交改动~~ **已于 J26 关闭**：106 项改动分类后提交为 `c8c8206`，dist 两次构建哈希一致；67 项本机调试产物经 `.git/info/exclude` 排除、不入库 | 发布基线可复现 | 前端 + Lead | 已关闭 |
 | L6 | 平台为 Windows 开发机验证；生产若为 Linux 需复跑一次 smoke 与压测 | 环境差异未知 | OPS + Lead | 发布前 |
 
 ## 9. 签署
@@ -132,3 +134,5 @@
 ## 10. 证据索引
 
 `E:\AICache\j25-logs\`：`git-backend.txt`、`git-front.txt`、`jar.txt`、`flyway.txt`、`counts-before.txt`、`smoke.json`、`smoke.mjs`、`backup.json`、`backup.mjs`、`restore.json`、`restore-counts.txt`、`perf.json`、`perf.log`、`chrome-smoke.log`、`backend-prod.log`、`backend-rollback-8081.log`、`rollback-smoke.json`、`rollback-check.txt`。
+
+`E:\AICache\j26-logs\`（本版基线）：`baseline.txt`、`roles-matrix.txt`、`mock-upstream-repro.log`、`role-api.log`、`role-worker.log`、`role-collector.log`、`role-migration.log`、`role-mock-upstream.log`、`backend-verify.log`、`dist-manifest.txt`、`dist-manifest-rebuild.txt`、`chrome-real2.log`。
