@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pcb.leadintelligence.auth.security.CsrfGuardFilter;
 import com.pcb.leadintelligence.platform.error.ErrorKey;
 import com.pcb.leadintelligence.platform.web.SecurityErrorWriter;
+import jakarta.servlet.DispatcherType;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -75,6 +76,9 @@ public class SecurityConfiguration {
                 .logout(logout -> logout.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // ERROR 派发必须放行：安全链里的异常会以 ERROR 派发重新进入容器，
+                        // 不放行时会被「默认拒绝」改写成一个与真实原因无关的 401（J24 压测复现）。
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(PUBLIC_PATHS).permitAll()
                         .requestMatchers(AUTH_ENTRY_PATHS).permitAll()
                         // 默认拒绝：新增业务接口必须显式声明权限，漏配即 401 而不是静默开放。
@@ -95,8 +99,34 @@ public class SecurityConfiguration {
 
     @Bean
     public AuthenticationEntryPoint authenticationEntryPoint(SecurityErrorWriter errorWriter) {
-        return (request, response, ex) -> errorWriter.write(request, response, HttpStatus.UNAUTHORIZED,
-                ErrorKey.UNAUTHENTICATED, "Authentication required.");
+        return (request, response, ex) -> {
+            // J24 压测发现：连接池饱和时 SessionStateValidator 的会话查询拿不到连接，
+            // 异常沿 ProviderManager 包装成 InternalAuthenticationServiceException，
+            // 此前一律落成 401 UNAUTHENTICATED —— 客户端会误判「令牌失效」而去刷新/登出。
+            // 按 CHG-01 的口径（请求未产生副作用的容量失败 → 503）改为 503 SERVICE_UNAVAILABLE，
+            // 让调用方按可重试处理。
+            if (hasCapacityFailure(ex)) {
+                errorWriter.write(request, response, HttpStatus.SERVICE_UNAVAILABLE,
+                        ErrorKey.SERVICE_UNAVAILABLE, "Capacity temporarily unavailable, retry later.");
+                return;
+            }
+            errorWriter.write(request, response, HttpStatus.UNAUTHORIZED,
+                    ErrorKey.UNAUTHENTICATED, "Authentication required.");
+        };
+    }
+
+    /** 沿 cause 链找容量类失败（连接池超时、库不可用、语句超时）。 */
+    private static boolean hasCapacityFailure(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth < 8) {
+            if (current instanceof org.springframework.dao.DataAccessException) {
+                return true;
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return false;
     }
 
     @Bean

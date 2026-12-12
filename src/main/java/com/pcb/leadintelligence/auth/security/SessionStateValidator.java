@@ -1,6 +1,7 @@
 package com.pcb.leadintelligence.auth.security;
 
 import com.pcb.leadintelligence.auth.config.AuthProperties;
+import com.pcb.leadintelligence.auth.domain.AuthSession;
 import com.pcb.leadintelligence.auth.mapper.AuthSessionMapper;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
@@ -41,7 +42,10 @@ public class SessionStateValidator implements OAuth2TokenValidator<Jwt> {
                     new OAuth2Error("invalid_token", "Token is missing the session claim.", null));
         }
         // 受众与签发者由 NimbusJwtDecoder 的默认校验器负责，这里只补会话状态。
-        var session = sessionMapper.selectById(sessionId);
+        // 容量失败（连接池超时、库不可达）不是令牌问题：J24 压测里 64 并发把池打满时，
+        // MyBatisSystemException 会直接穿透安全过滤器链，再经 ERROR 派发被误判成 401。
+        // 转成 AuthenticationException 交给入口统一按 CHG-01 输出 503，避免客户端误刷新/登出。
+        var session = sessionOrThrow(sessionId);
         if (session == null || !session.isActive()) {
             return OAuth2TokenValidatorResult.failure(SESSION_REVOKED);
         }
@@ -56,5 +60,19 @@ public class SessionStateValidator implements OAuth2TokenValidator<Jwt> {
                     new OAuth2Error("invalid_token", "Token audience is not accepted.", null));
         }
         return OAuth2TokenValidatorResult.success();
+    }
+
+    /**
+     * 查询会话；把数据访问层异常翻译成认证异常，保留原始 cause 供入口区分「容量失败」与「令牌无效」。
+     *
+     * @throws org.springframework.security.authentication.AuthenticationServiceException 数据库暂时不可用
+     */
+    private AuthSession sessionOrThrow(String sessionId) {
+        try {
+            return sessionMapper.selectById(sessionId);
+        } catch (org.springframework.dao.DataAccessException ex) {
+            throw new org.springframework.security.authentication.AuthenticationServiceException(
+                    "Session state is temporarily unavailable.", ex);
+        }
     }
 }
