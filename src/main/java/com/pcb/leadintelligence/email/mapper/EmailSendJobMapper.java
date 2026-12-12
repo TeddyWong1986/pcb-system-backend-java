@@ -322,4 +322,42 @@ public interface EmailSendJobMapper extends BaseMapper<EmailSendJob> {
              LIMIT #{limit}
             """)
     List<EmailSendJob> findClaimCandidatesAll(@Param("limit") int limit);
+
+    // ---------------------------------------------------------------------
+    // J14：入站回复的引用链匹配
+    // ---------------------------------------------------------------------
+
+    /**
+     * 按 Message-ID 命中已受理/结果未知的发信作业（回复归属的强证据）。
+     *
+     * <p>只认 ACCEPTED/UNKNOWN：QUEUED/FAILED/BLOCKED 的作业不可能真的到达对方邮箱，
+     * 把它们算成「回复来源」会污染回复率。比较前两侧都去掉 Message-ID 的尖括号，
+     * 否则「带括号入库、去括号比对」会永远命中不了。
+     */
+    @Select("""
+            <script>
+            SELECT * FROM email_send_jobs
+             WHERE owner_id = #{ownerId} AND status IN ('ACCEPTED', 'UNKNOWN')
+               AND lower(btrim(message_id, '&lt;&gt;')) IN
+               <foreach collection="messageIds" item="messageId" open="(" separator="," close=")">
+                 lower(#{messageId})
+               </foreach>
+             ORDER BY created_at DESC
+            </script>
+            """)
+    List<EmailSendJob> findByMessageIds(@Param("ownerId") long ownerId,
+                                        @Param("messageIds") List<String> messageIds);
+
+    /** 主题 + 收件人相同的候选发信（仅用于判定「歧义」，不构成匹配证据）。 */
+    @Select("""
+            SELECT * FROM email_send_jobs
+             WHERE owner_id = #{ownerId} AND status IN ('ACCEPTED', 'UNKNOWN')
+               AND lower(subject) = lower(#{subject})
+               AND lower(to_email) = lower(#{toEmail})
+             ORDER BY created_at DESC
+             LIMIT 5
+            """)
+    List<EmailSendJob> findReplyCandidatesBySubject(@Param("ownerId") long ownerId,
+                                                    @Param("subject") String subject,
+                                                    @Param("toEmail") String toEmail);
 }

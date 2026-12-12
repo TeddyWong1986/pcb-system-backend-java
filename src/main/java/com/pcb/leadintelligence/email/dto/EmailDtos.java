@@ -380,4 +380,109 @@ public final class EmailDtos {
                                    SuppressionStats stats) {
     }
 
+    // ---------------------------------------------------------------------
+    // J14：收件箱（API-12.01～12.04）
+    // ---------------------------------------------------------------------
+
+    /** 收件箱五档计数（stats 卡；口径与列表 filter 一致）。 */
+    public record InboxStats(long all, long unread, long unhandled, long unmatched, long system) {
+    }
+
+    /**
+     * 收件箱行视图（列表与更新接口共用）。
+     *
+     * <p>字段名与 Vue {@code InboxMessage} 一一对应：{@code receivedAt} 是 ISO 字符串，
+     * {@code at} 是同一时刻的毫秒值（前端排序/时间轴直接用后者）；{@code id}/{@code contactId}
+     * 为字符串（雪花 ID 超出 JS 安全整数）。
+     */
+    public record InboxMessageView(String id, Long accountId, String accountName, String fromName,
+                                   String fromEmail, String to, Long companyId, String companyName,
+                                   String contactId, String contactName, String subject,
+                                   String preview, String body, String receivedAt, long at,
+                                   boolean isRead, boolean handled, String handledAt,
+                                   String handledNote, String kind, String association,
+                                   String matchedBy, String inReplyTo, String messageId,
+                                   boolean hasAnalysis, String rfqId, boolean suppressed,
+                                   String suppressedReason) {
+    }
+
+    /** 收件箱分页（GET /emails）。 */
+    public record InboxPage(List<InboxMessageView> records, long total, int page, int size,
+                            InboxStats stats) {
+    }
+
+    /** 线程条目（入站消息与出站发信混排，按时间倒序）。 */
+    public record InboxThreadItem(long id, String direction, String kind, String subject, long at,
+                                  String from, String to, String smtpStatus, boolean bounced,
+                                  String body) {
+    }
+
+    /** 详情里的公司摘要（只带收件箱侧栏需要的字段）。 */
+    public record InboxCompanyView(long id, String companyName, String countryCode,
+                                   String leadStatus, String leadGrade, String website,
+                                   boolean archived) {
+    }
+
+    /** 详情里的联系人摘要。 */
+    public record InboxContactView(String id, String fullName, String jobTitle, String email,
+                                   String emailStatus) {
+    }
+
+    /**
+     * 收件箱详情（GET /emails/{id}）：行字段平铺 + 线程 + 公司/联系人 + 分析（J21 前恒 null）。
+     *
+     * <p>显式输出 null 字段：详情是前端侧栏的完整快照，缺字段与「没有值」必须可区分。
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    public record InboxMailDetailView(String id, Long accountId, String accountName,
+                                      String fromName, String fromEmail, String to,
+                                      Long companyId, String companyName, String contactId,
+                                      String contactName, String subject, String preview,
+                                      String body, String receivedAt, long at, boolean isRead,
+                                      boolean handled, String handledAt, String handledNote,
+                                      String kind, String association, String matchedBy,
+                                      String inReplyTo, String messageId, boolean hasAnalysis,
+                                      String rfqId, boolean suppressed, String suppressedReason,
+                                      List<InboxThreadItem> thread, InboxCompanyView company,
+                                      InboxContactView contact, Object analysis) {
+
+        /** 从行视图平铺构造详情（analysis 由 J21 接入，当前恒 null）。 */
+        public static InboxMailDetailView of(InboxMessageView view, List<InboxThreadItem> thread,
+                                             InboxCompanyView company, InboxContactView contact) {
+            return new InboxMailDetailView(view.id(), view.accountId(), view.accountName(),
+                    view.fromName(), view.fromEmail(), view.to(), view.companyId(),
+                    view.companyName(), view.contactId(), view.contactName(), view.subject(),
+                    view.preview(), view.body(), view.receivedAt(), view.at(), view.isRead(),
+                    view.handled(), view.handledAt(), view.handledNote(), view.kind(),
+                    view.association(), view.matchedBy(), view.inReplyTo(), view.messageId(),
+                    view.hasAnalysis(), view.rfqId(), view.suppressed(), view.suppressedReason(),
+                    thread, company, contact, null);
+        }
+    }
+
+    /** 已读结果（POST /emails/{id}/read）。 */
+    public record InboxReadResult(long id, boolean read) {
+    }
+
+    /** 已处理 / 重开请求（POST /emails/{id}/mark-handled）。handled 缺省为 true。 */
+    public record InboxHandledRequest(Boolean handled, String note) {
+    }
+
+    /** 人工关联请求（POST /emails/{id}/resolve-association）。contactId 为 CRM 字符串 ID。 */
+    public record InboxResolveRequest(Long companyId, String contactId, String note) {
+    }
+
+    /**
+     * 同步台账视图（POST /emails/sync、GET /email-sync-tasks/{id}）。
+     *
+     * <p>{@code new} 是 Java 关键字，record 组件用 {@code newCount} 承载并用 {@code @JsonProperty}
+     * 输出为前端约定的 {@code new}。
+     */
+    public record EmailSyncTaskView(String id, Long accountId, String status, Long startedAt,
+                                    Long finishedAt, String folder, long fromUid, int found,
+                                    @com.fasterxml.jackson.annotation.JsonProperty("new") int newCount,
+                                    int matched, int unmatched, int auto, int bounces,
+                                    int duplicates) {
+    }
+
 }

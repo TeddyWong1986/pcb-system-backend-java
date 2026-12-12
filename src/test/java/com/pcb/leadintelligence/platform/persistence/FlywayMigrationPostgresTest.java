@@ -205,11 +205,28 @@ class FlywayMigrationPostgresTest {
         assertThat(indexExists("idx_email_send_jobs_owner_company_status")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("21\t")
                 && entry.contains("analytics query indexes"));
+        // V22（J14）：IMAP 游标、同步台账与收件箱回复链路列（分类/关联/已读/抑制）。
+        assertThat(tableExists("email_imap_sync_state")).isTrue();
+        assertThat(tableExists("email_sync_tasks")).isTrue();
+        assertThat(columnExists("email_imap_sync_state", "uid_validity")).isTrue();
+        assertThat(columnExists("email_imap_sync_state", "last_uid")).isTrue();
+        assertThat(columnExists("email_sync_tasks", "duplicates")).isTrue();
+        assertThat(columnExists("email_sync_tasks", "bounces")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "uid")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "uid_validity")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "kind")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "association")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "matched_send_job_id")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "read_at")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "suppressed")).isTrue();
+        assertThat(indexExists("uk_email_inbox_messages_uid")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("22\t")
+                && entry.contains("email imap inbox reply suppression"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(21);
+        assertThat(migrationHistory()).hasSize(22);
     }
 
     // ---- V20（J22）：同一封邮件只能建一张 RFQ -------------------------------

@@ -106,6 +106,37 @@ public class EmailSuppressionService {
         return toItem(row, suppressionMapper.findSuppressedContacts(ownerId, type, value));
     }
 
+    /**
+     * J14：IMAP 同步产生的系统抑制（退订/退信），不接受人工调用。
+     *
+     * <p>与 {@link #create} 的区别：BOUNCED 只能由真实 DSN 产生、UNSUBSCRIBED 来自邮件正文或
+     * List-Unsubscribe 头，因此这里不做「必须填备注」的人工校验，而是把来源与 message_id
+     * 写进 note 供审计。重复命中同一 (email, reason) 时保持幂等（返回 false，不重复写）。
+     *
+     * @return true 表示本次新增了抑制行
+     */
+    @Transactional
+    public boolean recordInboundSuppression(long ownerId, String email, String reason,
+                                            String source, String note) {
+        if (!"UNSUBSCRIBED".equals(reason) && !"BOUNCED".equals(reason)) {
+            return false;
+        }
+        String value = normalizeValue("EMAIL", email);
+        if (value == null) {
+            return false;
+        }
+        if (findDuplicate(ownerId, value, reason) != null) {
+            return false;
+        }
+        EmailSuppression row = EmailSuppression.create(ownerId, value, reason,
+                note == null || note.isBlank() ? null : note.trim(), source);
+        suppressionMapper.insert(row);
+        syncContactStatus(ownerId, "EMAIL", value, reason);
+        // J16 停止矩阵：退订/退信同样停止该邮箱联系人的未终结跟进任务。
+        followupService.onSuppressionCreated(ownerId, value, reason);
+        return true;
+    }
+
     public SuppressionsPage list(long ownerId, int page, int size, String keyword, String reason) {
         if (page < 1) {
             page = 1;

@@ -150,4 +150,24 @@ public interface EmailAccountMapper extends BaseMapper<EmailAccount> {
              LIMIT 1
             """)
     List<Long> findAnyJob(@Param("ownerId") long ownerId, @Param("accountId") long accountId);
+
+    // ---------------------------------------------------------------------
+    // J14：IMAP 同步
+    // ---------------------------------------------------------------------
+
+    /** 启用的 IMAP 账号（未配置 imap_host 的账号不参与收件同步）。 */
+    @Select("""
+            SELECT * FROM email_accounts
+             WHERE owner_id = #{ownerId} AND enabled = TRUE
+               AND imap_host IS NOT NULL AND imap_host <> ''
+             ORDER BY created_at
+            """)
+    List<EmailAccount> findImapEnabled(@Param("ownerId") long ownerId);
+
+    /** 同步成功后回填账号的最后同步时间（列表页/账号卡片展示）。 */
+    @Update("""
+            UPDATE email_accounts SET last_sync_at = now(), updated_at = now()
+             WHERE id = #{id} AND owner_id = #{ownerId}
+            """)
+    int touchLastSync(@Param("ownerId") long ownerId, @Param("id") long id);
 }
