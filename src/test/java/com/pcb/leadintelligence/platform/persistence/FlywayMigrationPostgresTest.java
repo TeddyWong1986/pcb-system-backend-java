@@ -200,11 +200,16 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("email_inbox_messages", "handled_at")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("20\t")
                 && entry.contains("sales opportunities rfqs quotations"));
+        // V21（J23）：Analytics 窗口查询索引（入站 received_at、作业 owner+company+status）。
+        assertThat(indexExists("idx_email_inbox_messages_owner_received")).isTrue();
+        assertThat(indexExists("idx_email_send_jobs_owner_company_status")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("21\t")
+                && entry.contains("analytics query indexes"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(20);
+        assertThat(migrationHistory()).hasSize(21);
     }
 
     // ---- V20（J22）：同一封邮件只能建一张 RFQ -------------------------------
@@ -428,6 +433,16 @@ class FlywayMigrationPostgresTest {
     private boolean columnExists(String table, String column) throws SQLException {
         try (Connection connection = connection();
              ResultSet rs = connection.getMetaData().getColumns(null, null, table, column)) {
+            return rs.next();
+        }
+    }
+
+    private boolean indexExists(String indexName) throws SQLException {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = '"
+                             + indexName + "'")) {
             return rs.next();
         }
     }

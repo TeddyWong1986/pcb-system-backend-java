@@ -87,6 +87,24 @@ public class SourceService {
         return toView(row, taskCounts(ownerId));
     }
 
+    /**
+     * 来源能力映射（{@code type → capability}），供 Analytics 报表复用它推导规则，
+     * 避免报表页另写一套「能力」判断。
+     *
+     * <p>一条查询；{@code type} 大写后作为键（与 {@code companies.source} 的枚举值一致），
+     * 同类型多行时取第一行（来源页按名称排序，结果稳定）。
+     */
+    @Transactional(readOnly = true)
+    public Map<String, String> capabilitiesByType(long ownerId) {
+        Map<String, String> capabilities = new HashMap<>();
+        for (LeadSource row : sourceMapper.findAllByOwner(ownerId)) {
+            String[] reason = new String[1];
+            capabilities.putIfAbsent(row.getType().trim().toUpperCase(java.util.Locale.ROOT),
+                    deriveCapability(row, reason));
+        }
+        return capabilities;
+    }
+
     // ------------------------------------------------------------------
     // 写入
     // ------------------------------------------------------------------

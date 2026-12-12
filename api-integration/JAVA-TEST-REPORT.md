@@ -1559,5 +1559,117 @@ quotation_versions: 2 行（建单快照）
 - J14（IMAP 收件/回复/抑制）未执行：Inbox 列表与真实回信同步缺失，F9 的「Inbox 点选建 RFQ」只能在 API 层用数据库夹具验证；Vue 入口（`/sales/rfq?fromEmail=`）已就绪。
 - 报价只做台账金额（PRD P2：不套 PCB 成本公式）；RFQ 接受后不自动置 `WON`（与 Vue/Mock 一致，赢单由商机阶段表达）。
 - `pcb_e2e_j22` 为联调临时库，可随时重建。
-- 下一编号：**J23**（扩展 Analytics 与统计联动）。
+- 下一编号：**J24**（全量回归、真实 Chrome E2E 与性能）。
+
+---
+
+## J23 扩展 Analytics 与统计联动（API-14.04）（2026-12-12）
+
+**结论：1/1 子任务完成，API-14 = 100%。** 新增来源表现、邮件表现、转化漏斗三个报表端点与统一指标字典；全量 `mvnw verify` **294 tests, 0 failures, 0 errors**（`AnalyticsEndpointIntegrationTest` 12 例 + `FlywayMigrationPostgresTest` 补 V21 断言）。Chrome 三页用真实后端 + 真实数据通过，页面数字与 API、SQL 三方一致。
+
+### 环境
+
+| 项 | 值 |
+|---|---|
+| JDK | Temurin 21.0.13.1（`E:\AICache\jdk\jdk-21.0.13.1+2`） |
+| 构建 | `.\mvnw.cmd -B verify`（离线 `-o`），真实 PostgreSQL 16.10 @ 127.0.0.1:55432 |
+| 测试库 | 逐类 `pcb_j23_analytics_*`（`CREATE DATABASE` 隔离，用例内 `DELETE` 复位） |
+| 联调库 | `pcb_e2e_j23`（固定夹具 5 公司 / 5 作业 / 4 入站 / 3 抑制 / 2 商机） |
+| 后端 | `target/pcb-lead-intelligence.jar` @ 8080（`FLYWAY_ENABLED=false` after migrate、`AUTH_COOKIE_SECURE=false`、`AUTH_ALLOWED_ORIGINS=http://127.0.0.1:5173`） |
+| 前端 | Vite dev @ 5173，`VITE_USE_MOCK=false`（代理 `/api` → 8080） |
+| 浏览器 | 系统 Chrome（browser-use 驱动） |
+| 迁移 | Flyway V21（`analytics query indexes`） |
+
+### 交付物
+
+| 文件 | 说明 |
+|---|---|
+| `analytics/controller/AnalyticsController.java` | 4 个端点：`GET /analytics/source-performance`、`/email-performance`、`/conversion`、`/metrics`（统一指标字典），全部 Bearer + Owner 隔离 |
+| `analytics/service/AnalyticsService.java` | 范围解析（`days=7/30/90/365/all` 或 `from`+`to` 含首尾日，Owner 时区零点锚定）、三张报表组装、day/week/month 分桶（>35d 周、>120d 月、上限 400 桶） |
+| `analytics/service/MetricDictionary.java` | 指标字典 `analytics-2026.12.1`：分子/分母/时间边界/归档口径/下钻目标/备注 19 条 |
+| `analytics/mapper/AnalyticsMapper.java` | 固定 2 + 8 + 2 条聚合 SQL（含 cohort/商机/发信/入站归属 CTE） |
+| `analytics/dto/AnalyticsDtos.java` | 与 `front-vue/src/types/analytics.ts` 一一对应；可空指标显式 `null`（`@JsonInclude(ALWAYS)`，覆盖全局 `non_null`） |
+| `db/migration/V21__analytics_query_indexes.sql` | `email_inbox_messages(owner_id, received_at)`、`email_send_jobs(owner_id, company_id, status)` |
+
+### 统一口径（指标字典要点）
+
+| 项 | 口径 |
+|---|---|
+| 时间窗口 | `days` 预设或 `from`/`to`（含首尾日），按 Owner 时区当日零点锚定，区间左闭右开；`all` 不设上下界 |
+| 归档 | 公司一律 `archived_at IS NULL`；公司列表的 `archived` 筛选按 `state`，两边对同一条数据结论一致（下钻用例验证） |
+| 空分母 | `conversionRate` / `replyRate` / 阶段 `fromPrev`、`fromTop` 在分母为 0 时返回 `null`，页面显示「—」；0 ÷ 正数仍返回 0.0（区分「空」与「零」） |
+| 重复事件 | 公司级 `contacted` / `replied` 用 EXISTS/分组去重；`sent` 按作业计数（每次尝试都是独立事件）；入站 `(owner_id, message_id)` 唯一 |
+| 抑制 | 只用 `removed_at IS NULL`；`unsubscribes=UNSUBSCRIBED`、`bounced=BOUNCED` 均按窗口内新增计数 |
+| 回复归属 | 入站消息（J14 前无账号列）归属到「该公司最近一封 ACCEPTED 发信」的账号；无可归属账号的回复只进总计，账号行回复之和 ≤ 总回复 |
+| 下钻 | 来源行 → `/crm/companies?source=<SOURCE>`（窗口期间内一致性以 SQL 对账为准）；模板行 → `/email/templates?id=`；漏斗段 → `/crm/pipeline`、`/sales/opportunities` |
+
+### 自动化测试（`AnalyticsEndpointIntegrationTest`，真实 PostgreSQL）
+
+| 用例 | 证据（断言） | 结果 |
+|---|---|---|
+| 多来源对账 | 2 家 GOOGLE + 1 家 WEBSITE，归档公司不收：`total=4` 且等于各行之和；GOOGLE `leads=2 qualified=1 contacted=1 replied=1 opportunities=2 won=1 conversionRate=50.0`；逐项与 `COUNT(DISTINCT …)` SQL 相等 | 通过 |
+| 空分母（来源） | 0 线索来源仍在表中（能力列），`conversionRate` 为 `null` 且字段存在；未配置能力的来源 `capability` 为 `null` | 通过 |
+| 能力推导 | `WEBSITE`+provider=mock+测试通过 → `IMPLEMENTED`；`CUSTOMS`+厂商 → `CONFIGURED`；无配置 → `null` | 通过 |
+| 抑制与重复事件 | 2 封受理邮件 → `contacted=1`；2 封入站 → 公司级 `replied=1`、`replies=3`（含 1 封无归属）；`unsubscribes=1`（已移除的不计）、`bounced=1`；`delivered/opened/clicked=null` | 通过 |
+| 空分母（邮件） | 只有 FAILED 时 `accepted=0`、`replyRate=null`、账号行 `replyRate=null` | 通过 |
+| 漏斗与离漏斗 | `Leads=5 Contacted=3 Replied=2 Qualified=2 RFQ=2 Won=1`；`fromPrev` 首段 null、`3÷5=60.0`；`off` 三项 LOST=1/NURTURE=1/DO_NOT_CONTACT=0；等级 A1/B1/C1/D0/Unknown2，`Unknown.won=1` | 通过 |
+| 漏斗空分母 | 只有 NEW 时 `Contacted=0`，`Replied.fromPrev=null`、`Replied.fromTop=0.0`、`Contacted.fromPrev=0.0` | 通过 |
+| 范围与校验 | `days=7` 只含窗口内公司，`from`/`to` 精确命中 30 天前的公司；`days=5`、`from>to`、`grade=X`、`source=NOPE`、`from=2026-13-01` 全部 **422 `VALIDATION_FAILED`** | 通过 |
+| 鉴权 | 4 个端点无令牌 → **401** | 通过 |
+| 字典版本 | `/analytics/metrics` 返回 `version`/`timeZone`/≥15 条含下钻的条目；三个报表的 `metricsVersion` 与之相同 | 通过 |
+| 下钻一致 | `days=all` 时 GOOGLE 报表 `leads=2`；`/companies?source=GOOGLE&archived=false` 的 `total=2`（归档不计） | 通过 |
+| 查询预算（Q-31） | 1/20/100 家公司三档：来源表现恒 **2** 条 SELECT、邮件表现恒 **8** 条、转化恒 **2** 条 | 通过 |
+
+### 查询计划（Q-31 证据，真实 PostgreSQL）
+
+```text
+[J23 EXPLAIN companies cohort] Aggregate  (cost=8.16..8.17 rows=1 width=8) (actual time=0.023..0.024 rows=1 loops=1)
+  Buffers: shared hit=2
+  ->  Index Scan using idx_companies_owner_domain on companies ...
+        Index Cond: (owner_id = '...'::bigint)
+        Filter: ((archived_at IS NULL) AND (created_at >= (now() - '90 days'::interval)))
+Planning Time: 0.334 ms | Execution Time: 0.064 ms
+```
+
+`idx_email_inbox_messages_owner_received` / `idx_email_send_jobs_owner_company_status` 由 V21 建立，`FlywayMigrationPostgresTest` 用 `pg_indexes` 断言存在；三张报表的窗口扫描与归属回查因此不再走全表。
+
+### 真实 API 实测（`pcb_e2e_j23`，curl）
+
+```text
+SOURCE   days=90 → total=4
+         GOOGLE      leads=2 qualified=1 contacted=1 replied=1 opps=1 won=1 rate=50.0
+         WEBSITE     leads=1 qualified=1 replied=1 opps=1 won=0 rate=0.0  capability=IMPLEMENTED
+         CUSTOMS     leads=0 rate=null                                     capability=CONFIGURED
+         B2B         leads=0 rate=null                                     capability=null（用户导入）
+EMAIL    days=90 → sent=4 accepted=2 failed=1 unknown=1 replies=4 bounced=1 unsubscribes=1
+         replyRate=200.0 delivered/opened/clicked=null step=week
+         byAccount: sales 3/2/0/2/100.0% · backup 1/0/1/0/—
+CONVERT  days=90 → Leads 4 · Contacted 3(75.0) · RFQ 2(66.7) · Quotation 1 · Won 1(25.0)
+         grade A1/B1/C0/D0/Unknown2(won 1) · off LOST=0 NURTURE=0 DO_NOT_CONTACT=0
+SQL      按同一固定数据复核：leads GOOGLE=2 / WEBSITE=1 / CSV_IMPORT=1、contacted=1、sent=4、
+         replies=4、suppressions BOUNCED=1 UNSUBSCRIBED=1 —— 与 API 逐项相等
+DRILL    /companies?source=GOOGLE&archived=false → total=2（与报表 leads 一致）
+```
+
+### Chrome 实测（真实 API）
+
+| 页面 | 结果 | 证据 |
+|---|---|---|
+| `/analytics/source` | Google leads=2、Company Website=1、B2B 数据源状态 `user import`、CUSTOMS 显示已配置能力且 0 线索、无控制台错误 | 截图 `source_performance.jpg` |
+| `/analytics/email` | Sent 4、Accepted 2、Replies 4、Reply rate 200.0%；Delivered/Open/Click 均 N/A；趋势按周（week）；backup 账号 Reply rate `—`；sales 账号 100.0% | 截图 `page-2026-12-12T06-32-06-582Z.jpg` |
+| `/analytics/conversion` | Leads 4、Contacted 3(75.0%)、Won 1(25.0%)；等级 A1/B1/C0/D0/Unknown2（Unknown win 50.0%） | 同批步骤报告 |
+
+### 差异说明（可回溯）
+
+1. **`bounced` 口径**：Mock 统计「被标记退信的发件」，真实数据取「窗口内新增的 BOUNCED 抑制行」——退信只有在写入抑制后才可知（DSN 解析属 J14）。字段名与展示不变，页面 `definition` 与字典同步说明。
+2. **`replies` 含自动回复**：J14 前无 `kind` 字段，`autoReplies` 恒 0、`replies` 包含全部入站消息；J14 交付后按 kind 拆分（Vue 已预留 `autoReplies`）。
+3. **账号归属**：入站表无 `account_id`，按「最近一封已受理发信」确定性归属；`byAccount` 的回复之和 ≤ 总回复，页面口径与总计不矛盾。
+4. **响应多出的字段**：`metricsVersion`、`demo`、`attribution` 为附加字段（Vue 类型未声明，运行时忽略），用于指标版本回溯与来源归因说明，不改变既有页面契约。
+5. **OpenAPI 契约**：M2～M4 端点沿用 J09～J22 的既有做法，未登记到 M1 冻结的 `pcb-v1.yaml`（`compare_runtime.py` 对「运行时多出未登记路径」只计数不失败）；Analytics 的请求/响应形状以 `front-vue/src/types/analytics.ts` 与本文为准。
+
+### 遗留
+
+- J14（IMAP 收件/回复/抑制）未执行：`autoReplies` 恒 0、`bounced` 只能来自抑制行、`replies` 无法剔除自动回复；跟踪能力（delivered/opened/clicked）仍为 N/A。
+- 公司列表不支持 `createdFrom/createdTo`，下钻只带 `source`；报表期间内的一致性以 SQL 对账为准，窗口为 `all` 时与列表总数严格相等（已用例覆盖）。
+- `pcb_e2e_j23` 为联调临时库，可随时重建。
 
