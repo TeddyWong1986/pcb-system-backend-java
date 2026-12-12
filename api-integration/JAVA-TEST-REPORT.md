@@ -1878,5 +1878,39 @@ Compose（仓库根 `compose.yaml`，非 git 仓库内文件）：`mock-upstream
 3. **Playwright 真实 E2E 与后端进程必须同会话启动**：本机验证时用 `Start-Process` 起后端、下一条命令再跑 Playwright 会因进程树随命令结束被回收而报 `ECONNREFUSED`（本轮复现并改为「同一条命令内先起后端、跑完再停」）。
 4. **`front-vue` 的 67 项调试产物仍在工作副本内**（已排除、不入库），需要清理时可另行确认后删除。
 
+## J14 IMAP 收件、回复与抑制（2026-12-12）
+
+目标：补齐收件侧闭环——增量同步与游标、回复引用链与歧义处置、退订/退信抑制，并把 Inbox 与抑制证据接到 Vue。证据目录 `E:\AICache\j14-logs`。
+
+### 数据与接口
+
+| 项 | 内容 |
+|---|---|
+| 迁移 | `V22__email_imap_inbox_reply_suppression.sql`：新增 `email_imap_sync_state`（owner/account/folder/uid_validity/last_uid）、`email_sync_tasks`（状态 + found/new/matched/unmatched/auto/bounces/duplicates 计数）；`email_inbox_messages` 增补 `account_id/uid/uid_validity/in_reply_to/references_header/kind/association/matched_by/matched_send_job_id/from_name/to_email/preview/read_at/suppressed/suppressed_reason/rfq_id`，并加幂等唯一索引 `(owner_id, account_id, uid_validity, uid)` 与 `message_id` 去重 |
+| 传输层 | `email/imap/MailboxClient` 接口 + `JakartaMailboxClient`（只读 INBOX，连接 10s/读 20s 超时、单次 ≤200 封、解析 DSN `Final-Recipient`）；未配置 IMAP 主机时按 `SERVICE_UNAVAILABLE` 拒绝，不阻塞 API 启动 |
+| 同步 | `ImapSyncService`：推进 UIDVALIDITY/UID 游标 → 分类 → 去重 → 引用链匹配 → 抑制写入 → 台账计数；异常把任务置 `FAILED` 并留 error |
+| 分类规则 | `Auto-Submitted: auto-replied/auto-generated`、`X-Autoreply`、主题 `Auto:`/`Automatic reply:`/`Out of Office`/`自动回复` → `AUTO_REPLY`；`multipart/report`、DSN 主题或空发件人 → `BOUNCE`；其余 `REPLY`。AUTO_REPLY 不计入回复统计，只计入 `auto` 与 `SYSTEM` 档 |
+| 关联 | `In-Reply-To`/`References` 匹配同 owner 的 `email_send_jobs.message_id`（仅 ACCEPTED/UNKNOWN）→ `MATCHED`（`matched_by=message-id`/`references`）；多候选或仅主题相似 → `UNMATCHED` + `matched_by=ambiguous`；无匹配 → `none`。人工 `resolve-association` 写 `MANUAL` |
+| 抑制 | 正文/头含 unsubscribe/退订 或 `List-Unsubscribe` → `UNSUBSCRIBED`；DSN 退信 → `BOUNCED`；均以 `source=IMAP` 写入 `email_suppressions` 并复用既有联系人状态与跟进停止矩阵，`GET /suppressions` 可查证据 |
+| 端点 | `GET /api/v1/emails`（page/size/filter=ALL\|UNHANDLED\|UNMATCHED\|UNREAD\|SYSTEM/keyword + stats）、`GET /api/v1/emails/{id}`（含 thread/company/contact）、`POST /{id}/read`、`POST /{id}/mark-handled`（支持重开）、`POST /{id}/resolve-association`、`POST /api/v1/emails/sync`、`GET /api/v1/email-sync-tasks/{id}`；越权 404、重复已处理 409 `STATE_CONFLICT` |
+
+### 用例（新增 14 例，全量 314）
+
+| 类 | 覆盖 |
+|---|---|
+| `InboxEndpointIntegrationTest`（7） | 分页与五种 filter、stats 五计数、详情 thread、已读、已处理/重开（重复 → `STATE_CONFLICT`）、人工关联（跨 owner 404，成功 `MANUAL` + 联系资格可见）、未认证 401 |
+| `ImapIngestIntegrationTest`（7） | 正常回复匹配 `message_id` → `MATCHED`；自动回复 → `AUTO_REPLY` 且不计入回复；退信 → `BOUNCE` + `BOUNCED` 抑制；歧义（两候选）→ `UNMATCHED`/`ambiguous`；退订 → `UNSUBSCRIBED` 抑制且消息 `suppressed=true`；**重复读取只增 `duplicates`、行数不变**；游标推进（第二次 `from_uid` = 上次 `last_uid`） |
+| `FlywayMigrationPostgresTest` | V22 断言与历史版本数 22 |
+
+### 验证与缺口
+
+| 项 | 结果 |
+|---|---|
+| 后端 `mvnw.cmd -B -o verify` | **BUILD SUCCESS，314/314**（原 300 例保持通过），V22 在真实 PostgreSQL 16 上校验通过（运行时日志「Successfully validated 22 migrations」） |
+| Vue | typecheck 0；Vitest 43 文件 / 457 用例；`build` / `check:no-mock`（223 文件）/ `check:bundle`（line/bar/pie）/ `i18n:check`（0/0/0）全部退出 0 |
+| 真实 Chrome | **9/9（2.2m）**：巡检新增 `/email/inbox`（零控制台错误 + request-id + axe + 四档宽度），`KNOWN_UNWIRED` 豁免清空 |
+| 缺口 | **未连真实 IMAP 服务器**（无可用账号）：`JakartaMailboxClient` 只覆盖编译与装配，业务闭环由固定消息夹具 + 假 `MailboxClient` 验证；附件不解析，正文只取纯文本（HTML 做最小标签剥离）；预检 `countUnhandled` 仍按 status 统计（含系统邮件），与收件箱 `UNHANDLED` 档（仅 REPLY）口径差异保持原行为 |
+
+
 
 

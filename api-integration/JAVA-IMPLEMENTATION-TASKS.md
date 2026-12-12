@@ -371,8 +371,8 @@
 
 **完成标准**
 
-- [ ] 测试邮箱的正常回复、自动回复、退信和歧义分别可解释，重复读取保持计数。
-- [ ] 确认退订形成持久抑制证据并可从 Vue 查询；待发送执行前复检在 J15 闭环。
+- [x] 测试邮箱的正常回复、自动回复、退信和歧义分别可解释，重复读取保持计数。（J14 已完成：`InboxEndpointIntegrationTest` 7 例 + `ImapIngestIntegrationTest` 7 例，固定消息夹具 + 假 IMAP 客户端）
+- [x] 确认退订形成持久抑制证据并可从 Vue 查询；待发送执行前复检在 J15 闭环。（退订/退信写 `email_suppressions`（source=IMAP），`GET /suppressions` 可查；J15 发送前预检已读该表）
 
 **验证** Maven verify、真实 IMAP 测试端、Chrome F4/F5 的收件和抑制子项。Q-19～Q-21、Q-27、Q-33。
 

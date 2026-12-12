@@ -1,6 +1,6 @@
-# 发布验收与运维交接（J25 / API-21.01～21.04，J26 更新基线）
+# 发布验收与运维交接（J25 / API-21.01～21.04，J26/J14 更新基线）
 
-日期：2026-12-12（America/Los_Angeles）｜执行：Lead｜依据：J24 全量回归结论 + J25 预发等价验证 + J26 基线冻结（`f530778` / `c8c8206`）
+日期：2026-12-12（America/Los_Angeles）｜执行：Lead｜依据：J24 全量回归 + J25 预发等价验证 + J26 基线冻结（`718cc79` / `240df30`，含 J14 收件闭环）
 
 ## 1. 发布结论
 
@@ -10,7 +10,7 @@
 
 | 前置条件 | 责任方 | 说明 |
 |---|---|---|
-| C1 明确对外范围：**Inbox（IMAP 收件/回复/抑制重检）不在本次发布** | 产品 + Owner | J14 未执行：`GET /api/v1/emails`、`POST /api/v1/emails/sync` 无实现，Inbox 页呈失败态（J24/Q-33 已显式豁免） |
+| C1 提供真实 IMAP 账号与凭据，并确认参与同步的账号范围 | OPS + 产品 | J14 已交付收件闭环（`GET /api/v1/emails`、`POST /api/v1/emails/sync`、游标/去重/分类/抑制，314 例后端用例含 14 例收件用例）；但本轮**未连真实 IMAP 服务器**，同步效果需按真实账号复验一次 |
 | C2 提供生产凭据与密钥：JWT 私钥、SMTP/IMAP 账号、DB/Redis 口令、`AUTH_ALLOWED_ORIGINS` | OPS | 当前 `app.auth.jwt.private-key` 未配置时会生成临时密钥，重启即全员掉线（本轮日志已复现该 WARN） |
 | C3 确认部署形态：进程直部署（本次已验）或容器（**未验**：镜像 digest、Compose 容器态、K8s 演练均未执行） | OPS | 若走容器，需先补 Q-28/Q-29 与 digest 取证 |
 | C5 外部供应商验收按 Q-27 记为「无」 | Owner | 无授权账号，本轮未做任何供应商真实验证，不得对外宣称已对接 |
@@ -23,12 +23,12 @@ C4（M2 夹具）已于 **J26 关闭**：`--app.role=mock-upstream` 改为独立
 
 | 组件 | 值 | 取证 |
 |---|---|---|
-| backend 提交 | `f530778`（J26 代码基线；其后仅有 `api-integration/*.md` 文档提交，不改变 jar） | `E:\AICache\j26-logs\baseline.txt` |
-| backend jar | SHA-256 `F8101164…EDFC0F4`，73,048,826 B | `j26-logs\baseline.txt` |
-| front-vue 提交 | `c8c8206`（J26，2026-12-12） | 同上 |
+| backend 提交 | `718cc79`（J14；其后仅有 `api-integration/*.md` 文档提交，不改变 jar） | `E:\AICache\j14-logs\backend-verify2.log` |
+| backend jar | SHA-256 `2BD23A09…66EA74E`，73,116,078 B | `j14-logs\backend-verify2.log` + 本机构建 |
+| front-vue 提交 | `240df30`（J14；源码未变，dist 与 J26 一致） | `j14-logs\dist-manifest.txt` |
 | front-vue 工作区 | **干净**（`git status --porcelain` 为空；本机调试产物经 `.git/info/exclude` 排除，不入库） | `j26-logs\baseline.txt` |
-| Web 产物 dist | 224 个文件；manifest SHA-256 `f82b7c55…33276`；`index.html` `33d65d90…2965d`（1,154 B）；提交前后两次构建哈希一致 | `j26-logs\dist-manifest.txt`、`dist-manifest-rebuild.txt` |
-| Flyway 最高版本 | V21（`flyway_schema_history` 全部 success，失败记录 0） | `j26-logs\baseline.txt` |
+| Web 产物 dist | 224 个文件；manifest SHA-256 `f82b7c55…33276`；`index.html` `33d65d90…2965d`（1,154 B） | `j14-logs\dist-manifest.txt` |
+| Flyway 最高版本 | **V22**（`flyway_schema_history` 全部 success，失败记录 0） | `j14-logs\api.log` |
 | OpenAPI 契约 | `contracts/openapi/pcb-v1.yaml` | 合约脚本随 verify 运行 |
 | 部署清单 | `deploy/k8s/base`（deployment/service/ingress/configmap/secret模板 + migrate Job）、`overlays/staging`、`overlays/prod` | 目录 |
 | 镜像 digest | **未执行**（本机无容器运行时） | 有环境时：`docker buildx imagetools inspect <ref>` / `crane digest <ref>` |
@@ -44,7 +44,7 @@ C4（M2 夹具）已于 **J26 关闭**：`--app.role=mock-upstream` 改为独立
 | 登录/会话/刷新 | 已交付 | 已验（真实 HTTPS 入口） | 通过 |
 | 公司/联系人/交易/跟进/销售/分析 | 已交付 | 已验 | 通过 |
 | 邮箱账号凭据加密 + 模板 + 预览 + 审批 + 发送受理 | 已交付（SMTP 需真实账号） | 本地为桩 SMTP | 受理语义通过（`Accepted (SMTP)`），真实投递未验 |
-| IMAP 收件/回复/抑制重检 | **未交付（J14）** | 无 | 未执行 |
+| IMAP 收件/回复/抑制重检 | 已交付（J14，7 个端点） | 无真实 IMAP 账号 | 固定消息夹具通过（真实 IMAP 未验） |
 | 外部数据源（海关/B2B/搜索） | 采集适配已交付 | 无授权账号 | 未执行（Q-27） |
 | AI 供应商 | 已交付（可未配置降级） | 无授权 key | 未配置路径通过 |
 
@@ -113,7 +113,7 @@ C4（M2 夹具）已于 **J26 关闭**：`--app.role=mock-upstream` 改为独立
 
 | 编号 | 事项 | 影响 | 责任 | 计划版本 |
 |---|---|---|---|---|
-| L1 | J14（IMAP 收件/回复/抑制重检）未交付 | Inbox 不可用；Q-19/Q-21 阻塞；`replies/bounced` 口径受限 | 后端 | 待排 |
+| L1 | ~~J14（IMAP 收件/回复/抑制重检）未交付~~ **已于 J14 关闭**：V22 迁移 + 7 个端点 + 14 例用例，退订/退信写抑制并复用停止矩阵；缺口仅「未连真实 IMAP 账号」 | Q-19/Q-21 解除阻塞 | 后端 | 已关闭（真实账号复验待 C1） |
 | ~~L2~~ | ~~`--app.role=mock-upstream` 启动失败 + Compose healthcheck 路径不一致~~ **已于 J26 关闭**：独立启动源 + 探针改 `/actuator/health` + 采集依赖补齐 | 无（容器态仍并入 L3） | 后端 | 已关闭 |
 | L3 | 镜像 digest、Compose 容器态（Q-28）、K8s 演练（Q-29）未执行 | 容器化发布未取证 | OPS | 发布形态确定后 |
 | L4 | 外部供应商验收（Q-27）、Kafka 积压指标未执行 | 无对外承诺依据 | Owner / 后端 | 待授权 |
@@ -136,3 +136,5 @@ C4（M2 夹具）已于 **J26 关闭**：`--app.role=mock-upstream` 改为独立
 `E:\AICache\j25-logs\`：`git-backend.txt`、`git-front.txt`、`jar.txt`、`flyway.txt`、`counts-before.txt`、`smoke.json`、`smoke.mjs`、`backup.json`、`backup.mjs`、`restore.json`、`restore-counts.txt`、`perf.json`、`perf.log`、`chrome-smoke.log`、`backend-prod.log`、`backend-rollback-8081.log`、`rollback-smoke.json`、`rollback-check.txt`。
 
 `E:\AICache\j26-logs\`（本版基线）：`baseline.txt`、`roles-matrix.txt`、`mock-upstream-repro.log`、`role-api.log`、`role-worker.log`、`role-collector.log`、`role-migration.log`、`role-mock-upstream.log`、`backend-verify.log`、`dist-manifest.txt`、`dist-manifest-rebuild.txt`、`chrome-real2.log`。
+
+`E:\AICache\j14-logs\`（收件闭环）：`chrome-real.log`（9/9 含 `/email/inbox`）、`backend-verify.log`、`backend-verify2.log`、`api.log`（22 个迁移校验通过）、`crawl-retry.log`（`CrawlJobFoundationTest` 单类复跑：计时用例 flake，复跑通过）。

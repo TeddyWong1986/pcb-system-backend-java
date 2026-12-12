@@ -114,10 +114,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-12.01 | 实现增量同步、UIDVALIDITY/UID 游标和消息事件去重 | Q-21 | 待开始 |
-| API-12.02 | 实现回复引用链、歧义待确认和已处理/重开 | Q-21 | 待开始 |
-| API-12.03 | 实现退订、退信、抑制及待发送停止矩阵 | Q-19、Q-21、Q-27 | 待开始 |
-| API-12.04 | 接入 Vue Inbox 与抑制列表，验证回复和退订闭环 | Q-19、Q-21、Q-33 | 待开始 |
+| API-12.01 | 实现增量同步、UIDVALIDITY/UID 游标和消息事件去重 | Q-21 | 已完成（J14）：`email_imap_sync_state` 游标（UIDVALIDITY 变化即从 0 重读）+ 部分唯一索引 `(owner, account, uid_validity, uid)` + `message_id` 去重，重读只增 `duplicates` |
+| API-12.02 | 实现回复引用链、歧义待确认和已处理/重开 | Q-21 | 已完成（J14）：`In-Reply-To`/`References` 匹配 `email_send_jobs.message_id` → MATCHED；多候选/仅主题相似 → `ambiguous`；`POST /emails/{id}/mark-handled` 支持重开，`resolve-association` 人工关联 |
+| API-12.03 | 实现退订、退信、抑制及待发送停止矩阵 | Q-19、Q-21、Q-27 | 已完成（J14）：退订/DSN 退信写 `email_suppressions`（source=IMAP）并复用既有联系人状态与跟进停止矩阵；预检抑制检查沿用 |
+| API-12.04 | 接入 Vue Inbox 与抑制列表，验证回复和退订闭环 | Q-19、Q-21、Q-33 | 已完成（J14）：7 个端点按 `emailApi` 契约落地，真实 Chrome 把 `/email/inbox` 纳入巡检（不再豁免端点） |
 
 ## API-13 跟进、规则和活动
 
