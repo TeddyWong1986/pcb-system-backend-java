@@ -150,10 +150,10 @@
 
 | 子任务 | 交付范围 | 验收证据 | 基线状态 |
 |---|---|---|---|
-| API-16.01 | 实现商机状态、版本、归属与时间线 | Q-09、Q-25 | 待开始 |
-| API-16.02 | 实现 RFQ 预填、关联和人审保存 | Q-25 | 待开始 |
-| API-16.03 | 实现报价快照、金额/币种和复用邮件审批 | Q-18、Q-25 | 待开始 |
-| API-16.04 | 接入 Vue 从邮件到赢单流程、看板分页和详情 | Q-11、Q-25、Q-33 | 待开始 |
+| API-16.01 | 实现商机状态、版本、归属与时间线 | Q-09、Q-25 | 已完成（J22）：`opportunities`（11 阶段 CHECK、估值可空、`version` 乐观锁、公司/联系人外键）+ `sales_events` 时间线；列表 2 条 SELECT（分页 + 阶段×币种聚合），阶段统计按币种分组、未知估值只计 `unvalued`；新建只能落未结束阶段，重开/输单需 ≥3 字原因、赢单需有估值；`PUT` 支持部分字段合并（缺失保持原值、显式 null 才清空），旧版本 409 `STALE_VERSION`。证据：`SalesFlowIntegrationTest#opportunityStagesVersionAndCurrencyRollup`、`V20__sales_opportunities_rfqs_quotations.sql` |
+| API-16.02 | 实现 RFQ 预填、关联和人审保存 | Q-25 | 已完成（J22）：`GET /rfqs/prefill?fromEmail=` 规则化抽取（数量/层数/材料/厚度/铜厚/表面处理/尺寸/最小线宽/交期，识别不到留空），不落库；`rfqs.source_email_id` 部分唯一索引保证**同一邮件只能建一张 RFQ**（先查 → 409 + `details.existingRfqId`，并发由索引兜底）；建单自动挂/建商机并推进 `RFQ_RECEIVED`、邮件标记已处理；RFQ 状态矩阵（终态无出口）非法迁移 409。证据：`SalesFlowIntegrationTest#inboxPrefillRfqDedupeAndIllegalTransition` |
+| API-16.03 | 实现报价快照、金额/币种和复用邮件审批 | Q-18、Q-25 | 已完成（J22）：`quotations` + `quotation_versions` 不可变快照（创建/编辑各一行）；总额 = 单价 × 数量（2 位四舍五入）；`SENT` 接受同客户真实发信任务（跨客户/失败任务 422），无任务须写发送说明；`EXPIRED` 由 `valid_until` 派生不落库；未结/已接受按币种分别汇总。证据：`SalesFlowIntegrationTest#quotationVersionsSendChainAndCurrencyGroups` |
+| API-16.04 | 接入 Vue 从邮件到赢单流程、看板分页和详情 | Q-11、Q-25、Q-33 | 已完成（J22）：Inbox「创建 RFQ」→ `/sales/rfq?fromEmail=` 预填 → 建单 → 报价 → Mark sent（复用审批发信）→ Accept → 赢单建议；看板移除 `size:100000`，改为 size=100 分页循环（上限 50 页）；`companyId/sourceEmailId/jobId` 按字符串传输避免雪花精度丢失；`OpportunitiesView`/`RfqView`/`QuotationFormDialog` 类型同步。证据：Chrome F9 实测（RFQ-2026-0003 → QT-2026-0004 → OPP-0003 WON 1050 USD），见 `JAVA-TEST-REPORT.md` J22 段 |
 
 ## API-17 设置、导出与备份
 

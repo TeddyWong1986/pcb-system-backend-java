@@ -1465,3 +1465,99 @@ audit_events: ai.grade-applied | company 910000000000000001 | B → A | analysis
 - Company Analysis 页缺「应用等级」按钮（API 与审计已就绪）。
 - 真实供应商（OpenAI/Azure）账号与合同未提供，实际连接态留待商务确认。
 - 下一编号：**J22**（以任务书当前进度为准）。
+
+---
+
+## J22 商机、RFQ 与报价（API-16.01～16.04）（2026-12-12）
+
+**结论：4/4 子任务完成，API-16 = 100%。** 全量 `mvnw verify` **282 tests, 0 failures, 0 errors**（`SalesFlowIntegrationTest` 3 例 + `FlywayMigrationPostgresTest` 2 例），Vue 全量 Vitest 43/43 文件全绿，Chrome F9 用真实后端走通「RFQ → 报价 → 发送 → 接受 → 赢单建议」。
+
+### 环境
+
+| 项 | 值 |
+|---|---|
+| JDK | Temurin 21.0.13.1（`E:\AI-Workspace\jdk21\jdk-21.0.13.1+2`） |
+| 构建 | Maven Wrapper 3.9.9，`.\mvnw.cmd -B verify` |
+| 数据库 | PostgreSQL 16.10 @ 127.0.0.1:55432（测试库 `pcb_j22_sales_*`，逐用例 DROP/CREATE 隔离；联调库 `pcb_e2e_j22`） |
+| 后端 | `pcb-lead-intelligence.jar` @ 8080（`FLYWAY_ENABLED=true`、`AUTH_COOKIE_SECURE=false`、`AUTH_ALLOWED_ORIGINS=http://127.0.0.1:5173`） |
+| 前端 | Vite dev @ 5173，`VITE_USE_MOCK=false`（代理 /api → 8080） |
+| 浏览器 | 系统 Chrome（browser-use 驱动） |
+| 迁移 | Flyway V20（`sales opportunities rfqs quotations`） |
+
+### 自动化测试（`SalesFlowIntegrationTest`，真实 PostgreSQL）
+
+| 用例 | 证据（断言） | 结果 |
+|---|---|---|
+| 商机创建与阶段规则 | 201、`id=OPP-*`、`stage=NEW_LEAD`、`version=1`；新建 `WON` → **422**（`fieldErrors[0].field=stage`）；`LOST` 无原因 → **422** | 通过 |
+| 赢单估值前置 | 清空估值 → 200/version=2；随后 `WON` → **422**（`field=value`） | 通过 |
+| 版本冲突 | 旧 `version=1` 再写 → **409**，`details.errorKey=STALE_VERSION` | 通过 |
+| 币种分组与未知估值 | 2 张商机（USD 未估价 / EUR 9000）：`total=2`、`QUALIFIED.unvalued=1`、`pipelineByCurrency.EUR` 存在、`QUOTATION_SENT.valueByCurrency.EUR=9000`，无跨币种合并 | 通过 |
+| 商机详情 | `history` ≥2（创建 + 阶段迁移）、`rfqList`/`quoteList` 为数组 | 通过 |
+| Inbox 预填 | `quantity=1000`、`layers=4`、`material=FR4`、`finish=ENIG`、`size=100x80mm`、`minTrace=0.15/0.15mm`、`deliveryText=<日期>`、`rfqDetected=true`、`existing` 缺失 | 通过 |
+| RFQ 建单与归属 | 201、`RFQ-*`、自动 `opportunityId=OPP-*`、`status=NEW`、`specText` 含 `4L · FR4`；邮件 `handled_at` 非空且 `status=HANDLED` | 通过 |
+| 同邮件重复建 RFQ（Q-25） | 第二次 → **409**，`details.errorKey=STATE_CONFLICT`、`details.existingRfqId=RFQ-2026-*`；再次预填 `existing` 返回该编号 | 通过 |
+| RFQ 非法迁移 | `NEW→LOST`（带原因）200；`LOST→REVIEWING` → **409**；终态改内容 → **409** | 通过 |
+| 报价与快照 | 201、`QT-*`、`totalAmount=1172.80`（500×2.3456）、`version=1`、`DRAFT`；编辑后 1500.00；旧版本编辑 → **409 STALE_VERSION**；`SENT` 后编辑 → **409** | 通过 |
+| 发信链路（Q-18） | 跨客户 `jobId` → **422**；无 `jobId` 且无说明 → **422**；同客户任务 → 200，`sentAt` 非空、`jobId` 回显 | 通过 |
+| 事件联动 | `SENT` 后 RFQ → `QUOTED`、商机 → `QUOTATION_SENT` | 通过 |
+| 赢单建议（Q-33） | `ACCEPTED` → `suggest={stage:WON, opportunityId, value:1500.00, currency:USD}`，商机未被自动改写 | 通过 |
+| 币种汇总与过期 | `EXPIRED=1`（`SENT` + `valid_until < CURRENT_DATE` 派生）、`SENT=1`、`ACCEPTED=1`；`acceptedByCurrency.USD=1500`、`openByCurrency.EUR=1000`；`currencies` 5 个 | 通过 |
+| 历史可追溯 | `quotation_versions` ≥2 行/报价；报价 `history` ≥4（创建/编辑/发送/接受）、`version` ≥3 | 通过 |
+| 迁移 | `opportunities/rfqs/quotations/quotation_versions/sales_events` 与关键列存在，`hasSize=20`；同 `source_email_id` 第二行被 `uk_rfqs_owner_source_email` 拒绝；同 `(quotation_id, version)` 第二行被 `uk_quotation_versions` 拒绝 | 通过 |
+
+### 真实 API 实测（`pcb_e2e_j22`，curl）
+
+```text
+PREFILL  fromEmail=221000000000000001
+         quantity=1200 layers=4 material=FR4 finish=ENIG size=120x90mm minTrace=0.15/0.15mm
+         deliveryText=2027-01-15 rfqDetected=true existing=(absent)
+RFQ      POST /api/v1/rfqs → 201 RFQ-2026-0002 · opportunityId=OPP-0002 · status=NEW
+DUP      POST 同 sourceEmailId → 409 STATE_CONFLICT · existingRfqId=RFQ-2026-0002
+QUOTE    POST /api/v1/quotations → 201 QT-2026-0003 · 1200 × 2.4 = 2880.00 USD · DRAFT
+SENT     POST /status {status:SENT, note:...} → 200；RFQ=QUOTED；OPP=QUOTATION_SENT
+ACCEPT   POST /status {status:ACCEPTED} → 200 · suggest={WON, 2880.00 USD}
+LIST     stats: ACCEPTED=1 · acceptedByCurrency.USD=2880.00 · openByCurrency=(empty)
+```
+
+### Chrome 实测（真实 API，F9）
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| 登录 | Dashboard 正常（`Welcome back, Owner`） | browser-use 步骤报告 |
+| 建 RFQ | `/sales/rfq` → New RFQ（Nordic PCB Buyers / PCB / 300）→ **RFQ-2026-0003**，提示 `RFQ-2026-0003 created · OPP-0003` | 同上 |
+| 建报价 | RFQ 抽屉 → 300 × 3.5 USD，有效期 2027-01-31 → **QT-2026-0004**（1,050 USD，DRAFT） | 同上 |
+| 标记发送 | Mark as sent，备注 `sent by email` → 状态 SENT，历史新增 `Marked sent — sent by email`（Owner） | 同上 |
+| 接受 | Mark accepted → ACCEPTED；Tab `ACCEPTED 2` | 同上 |
+| 联动 | `/sales/opportunities`：OPP-0003 先出现在 Quotation Sent，确认赢单建议后进 **WON（1,050 USD，Closed 2026-12-12）**；RFQ 为 QUOTED | PostgreSQL 复核（见下） |
+
+```text
+opportunities: OPP-0002 QUOTATION_SENT value=NULL | OPP-0003 WON value=1050.00 USD closed=yes
+quotations:    QT-2026-0003 ACCEPTED 2880.00 USD | QT-2026-0004 ACCEPTED 1050.00 USD
+rfqs:          RFQ-2026-0002 QUOTED | RFQ-2026-0003 QUOTED
+quotation_versions: 2 行（建单快照）
+```
+
+### Vue 验证
+
+| 项 | 结果 |
+|---|---|
+| `npm run test`（Vitest） | **通过**，43/43 文件全绿（同时修正 J20 遗留的 email-t12/t13、followup-t14、settings-t18 共 7 例字符串 ID 断言） |
+| `npm run typecheck` / `build` / `check:no-mock` / `check:bundle` / `i18n:check` | 全部退出 0 |
+| 看板分页 | `size:100000` 改为 100/页循环（上限 50 页），契约上限不再被触发 |
+| 雪花 ID | `companyId/sourceEmailId/jobId` 以字符串传输，`RfqView` 预填参数不再 `Number()` 截断 |
+
+### 发现并修复的缺陷
+
+1. **商机部分更新语义**：赢单建议先 `{value,currency,version}` 再 `{stage,reason,version}`，record 请求体无法区分「缺失」与「null」，会把刚填的金额清空并让 `WON` 422。改为 `JsonNode` 解析：缺失保持原值、显式 null 才清空。
+2. **RFQ 详情 `opportunityName` 错填编号**：Mapper 只取了 `o.code`；补 `o.name AS opportunity_name` 并调整投影列序。
+3. **看板 `size=100000`**：后端分页上限 100 会 422；改前端按页拉全量。
+4. **雪花 ID 精度**：`Opportunity/Rfq/Quotation.companyId`、`sourceEmailId`、`jobId` 由 number 改 string，同步 selector/composer/sales API 类型；避免 `/crm/companies/{id}` 链接与预填参数被截断。
+5. **V20 迁移回归**：`QuotationMapper.Row` 缺 `opportunity_id`（阶段联动需要），补列并保持投影顺序；`email_inbox_messages` 仅补 J22 需要的可空归因列，不动 J14 范围。
+
+### 遗留
+
+- J14（IMAP 收件/回复/抑制）未执行：Inbox 列表与真实回信同步缺失，F9 的「Inbox 点选建 RFQ」只能在 API 层用数据库夹具验证；Vue 入口（`/sales/rfq?fromEmail=`）已就绪。
+- 报价只做台账金额（PRD P2：不套 PCB 成本公式）；RFQ 接受后不自动置 `WON`（与 Vue/Mock 一致，赢单由商机阶段表达）。
+- `pcb_e2e_j22` 为联调临时库，可随时重建。
+- 下一编号：**J23**（导出与报告）。
+

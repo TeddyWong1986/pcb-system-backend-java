@@ -184,11 +184,58 @@ class FlywayMigrationPostgresTest {
         assertThat(columnExists("ai_drafts", "chinese_explanation")).isTrue();
         assertThat(history).anyMatch(entry -> entry.startsWith("19\t")
                 && entry.contains("ai workspace"));
+        // V20（J22）：商机 / RFQ / 报价 / 报价版本快照 / 销售事件；收件箱补充归因列。
+        assertThat(tableExists("opportunities")).isTrue();
+        assertThat(tableExists("rfqs")).isTrue();
+        assertThat(tableExists("quotations")).isTrue();
+        assertThat(tableExists("quotation_versions")).isTrue();
+        assertThat(tableExists("sales_events")).isTrue();
+        assertThat(columnExists("opportunities", "version")).isTrue();
+        assertThat(columnExists("opportunities", "value")).isTrue();
+        assertThat(columnExists("rfqs", "source_email_id")).isTrue();
+        assertThat(columnExists("quotations", "total_amount")).isTrue();
+        assertThat(columnExists("quotations", "valid_until")).isTrue();
+        assertThat(columnExists("quotation_versions", "snapshot")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "company_id")).isTrue();
+        assertThat(columnExists("email_inbox_messages", "handled_at")).isTrue();
+        assertThat(history).anyMatch(entry -> entry.startsWith("20\t")
+                && entry.contains("sales opportunities rfqs quotations"));
 
         // 二次启动：同一进程内再次 migrate()，Flyway 应识别已应用且无待执行迁移。
         int applied = flyway.migrate().migrationsExecuted;
         assertThat(applied).isZero();
-        assertThat(migrationHistory()).hasSize(19);
+        assertThat(migrationHistory()).hasSize(20);
+    }
+
+    // ---- V20（J22）：同一封邮件只能建一张 RFQ -------------------------------
+
+    @Test
+    void sameSourceEmailCannotProduceTwoRfqs() throws Exception {
+        long companyId = insertCompanyReturningId(21L, "v20-mail.com", "V20 Mail");
+        exec("INSERT INTO email_inbox_messages (id, owner_id, message_id, direction)"
+                + " VALUES (9701, 21, 'v20-inbound-1', 'INBOUND')");
+        exec("INSERT INTO rfqs (id, owner_id, code, company_id, source_email_id)"
+                + " VALUES (9702, 21, 'RFQ-2026-9701', " + companyId + ", 9701)");
+        assertThatThrownBy(() -> exec("INSERT INTO rfqs (id, owner_id, code, company_id, source_email_id)"
+                + " VALUES (9703, 21, 'RFQ-2026-9702', " + companyId + ", 9701)"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_rfqs_owner_source_email");
+    }
+
+    @Test
+    void quotationSnapshotIsImmutablePerVersion() throws Exception {
+        long companyId = insertCompanyReturningId(22L, "v20-snap.com", "V20 Snap");
+        exec("INSERT INTO quotations (id, owner_id, code, company_id, product, quantity, unit_price,"
+                + " currency, total_amount, valid_until)"
+                + " VALUES (9711, 22, 'QT-2026-9711', " + companyId + ", 'PCB', 10, 1.5, 'USD', 15.00,"
+                + " CURRENT_DATE + 10)");
+        exec("INSERT INTO quotation_versions (id, owner_id, quotation_id, version, status, total_amount,"
+                + " snapshot) VALUES (9712, 22, 9711, 1, 'DRAFT', 15.00, '{\"totalAmount\":15.00}'::jsonb)");
+        assertThatThrownBy(() -> exec("INSERT INTO quotation_versions (id, owner_id, quotation_id, version,"
+                + " status, total_amount, snapshot)"
+                + " VALUES (9713, 22, 9711, 1, 'SENT', 15.00, '{\"totalAmount\":15.00}'::jsonb)"))
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("uk_quotation_versions");
     }
 
     // ---- V7（J09）：结果回执幂等约束 ----------------------------------------

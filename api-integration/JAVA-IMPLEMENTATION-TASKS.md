@@ -512,6 +512,8 @@
 <a id="j22"></a>
 ### J22 商机、RFQ 与报价
 
+**状态** ✅ 已完成（2026-12-12）：V20 迁移、14 个端点、阶段/状态矩阵、报价版本快照、按币种分组、Inbox 预填与同邮件唯一、接受后赢单建议；`mvnw verify` 282/282，Chrome F9 通过。证据见 [Java 测试报告](JAVA-TEST-REPORT.md#j22-商机rfq-与报价api-16011604) 与 [进度记录](PROGRESS.md)。
+
 **前置** J19；范围见 J01 决策。**修改范围** backend-java；可改 Vue Sales、Inbox/AI 的 RFQ 与报价入口及对应测试。
 
 **先读** [旧 PRD](../../docs/PRD.md) Sales 章节，[Vue 联合自检](VUE-SELF-CHECK.md) F9，Vue `src/api/modules/sales.ts`、`src/views/sales/`。
@@ -523,8 +525,8 @@
 
 **完成标准**
 
-- [ ] Chrome F9 通过，报价与商机状态一致，按币种分别汇总，并可用历史追溯。
-- [ ] 同邮件重复建 RFQ、非法转换与版本冲突可验证。
+- [x] Chrome F9 通过，报价与商机状态一致，按币种分别汇总，并可用历史追溯。
+- [x] 同邮件重复建 RFQ、非法转换与版本冲突可验证。
 
 **验证** Maven verify、测试邮箱、Chrome F9 和 Vue 销售单测。Q-09、Q-18、Q-25、Q-33。
 
