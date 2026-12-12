@@ -39,9 +39,10 @@ const DB = {
 }
 
 const args = process.argv.slice(2)
-const only = args.filter((arg) => !arg.startsWith('--'))
 const outIndex = args.indexOf('--out')
 const outFile = outIndex >= 0 ? args[outIndex + 1] : 'E:/AICache/j24-perf-report.json'
+// 只把「场景名」当过滤条件：`--out` 后面的路径不是场景，J25 复跑时曾因此报「没有匹配的场景」
+const only = args.filter((arg, index) => !arg.startsWith('--') && index !== outIndex + 1)
 
 if (!email || !password) {
   console.error('缺少 E2E_EMAIL / E2E_PASSWORD：Owner 凭据只从环境变量读取')

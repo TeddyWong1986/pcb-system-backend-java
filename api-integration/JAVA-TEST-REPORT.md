@@ -1782,4 +1782,48 @@ SQL 对账：`companies.total` = `SELECT COUNT(*) FROM companies WHERE archived_
 4. **容器与集群**：镜像 digest、Compose 容器态 smoke（Q-28）、K8s 故障演练（Q-29）、真实 RPO/RTO（Q-26）未执行。
 5. **`pcb_j24_e2e` 为联调临时库**：含 seed 前缀数据（`j24-seed-%`、`j24-perf-%` 由脚本清理），可随时重建。
 
+## J25 发布验收与运维交接（2026-12-12）
+
+目标：在同一构建上复核上线所需的版本、能力口径、预发 smoke、备份恢复、回退与告警值守，并给出可签署的发布结论。完整交接材料见 [发布验收与运维交接](RELEASE-HANDOVER.md)，证据目录 `E:\AICache\j25-logs`。
+
+### 验收基线
+
+| 项 | 值 |
+|---|---|
+| backend | `909e746`（2026-12-12T00:45:04-08:00），jar SHA-256 `4B3707CD…E831AD`，73,047,672 B |
+| front-vue | `d2c16d4`（2026-12-12T00:45:12-08:00）；**工作区仍有未提交改动**，发布前须清零 |
+| Flyway | V21（历史全部 success） |
+| 环境 | Temurin 21.0.13.1、`SPRING_PROFILES_ACTIVE=prod`、PostgreSQL 16（55432）、Redis 5、系统 Chrome 159 |
+| 镜像 digest / 容器态 / K8s | 未执行（本机无容器运行时与集群） |
+
+### 复核结果
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 后端全量 | 298/298，BUILD SUCCESS | 复跑日志 |
+| 预发 smoke（prod profile） | **15/16**，耗时 3.1s | `j25-logs\smoke.json` |
+| 真实 Chrome | **9/9**（1.9m） | `j25-logs\chrome-smoke.log` |
+| 备份 | `BK-0145` COMPLETED，2.1 MB，checksum `7f38bb79…`，保留 30 天，计划 daily 02:00 UTC | `j25-logs\backup.json` |
+| 恢复（隔离库） | **1745 ms**；`companies=1006 / contacts=3002 / inbox=500 / users=1 / pending_outbox=0`，与源库逐项相等 | `j25-logs\restore.json` |
+| RPO / RTO | RPO ≤24h（备份周期）；RTO ≈1.7s（restore）+16s（启动）≈18s | 同上 |
+| 回退 | 上一提交 `71d28fb` 重建 jar 在 8081 连同一 V21 库启动成功（readiness UP、smoke 15/16）→ 只换产物、不回滚 schema | `j25-logs\rollback-smoke.json` |
+| 压测 | 5/5 PASS：列表 p95 53ms、Dashboard 17ms、Analytics 11ms、写入 17ms；饱和受控 503 0.29%、恢复 p95 53ms | `j25-logs\perf.json` |
+
+smoke 明细：health/liveness/readiness 均 UP；CSRF cookie `Path=/api/v1/auth; Secure; SameSite=Strict`（**无 HttpOnly，符合双提交设计**）；refresh cookie `HttpOnly; Secure; SameSite`；六条共享路由 200 + 封套 + `X-Request-Id`；越界分页 422 `PAGE_SIZE_EXCEEDED`；无令牌 401 `UNAUTHENTICATED`；错误口令第 6 次 429（`retryAfterSeconds=899`，按 IP 计数且跨进程共享）。
+
+### 结论与签署
+
+**有条件发布（限 M1 核心链路）**，前置条件 C1～C5（Inbox 范围对外说明、生产凭据与 JWT 私钥、部署形态确认、`mock-upstream` 修复或不用、外部供应商按 Q-27 记为「无」），遗留 L1～L6（J14、mock-upstream、容器/K8s 未验、供应商与 Kafka 积压、front-vue 未提交改动、Linux 未复跑）。**签署状态：未签署**；文档只准备材料，不代签、不宣称已发布。
+
+### 本批缺陷
+
+| 编号 | 现象 | 修复 | 复测 |
+|---|---|---|---|
+| D-J25-01 | `node scripts/perf/j24-run.mjs --out <path>` 把输出路径当成场景名，报「没有匹配的场景」，退出码 2 | `--out` 的取值不再参与场景过滤 | 同命令复跑 5/5 PASS |
+| D-J25-02（口径） | smoke 脚本要求 `pcb_csrf` 带 HttpOnly | 口径错误：双提交下 token 由响应体下发，cookie 供服务端比对，不应 HttpOnly；修正脚本判据（不改代码） | 8080 与 8081 两次 smoke 均按新口径解释 |
+
+### 未覆盖（与 J24 一致）
+
+J14 IMAP（Inbox 404、Q-19/Q-21 阻塞）、Kafka 故障注入与积压指标、镜像 digest/Compose 容器态（Q-28）、K8s 演练（Q-29）、外部供应商（Q-27）、Linux 环境复跑。
+
 
