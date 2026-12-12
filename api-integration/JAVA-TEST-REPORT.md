@@ -1559,5 +1559,5 @@ quotation_versions: 2 行（建单快照）
 - J14（IMAP 收件/回复/抑制）未执行：Inbox 列表与真实回信同步缺失，F9 的「Inbox 点选建 RFQ」只能在 API 层用数据库夹具验证；Vue 入口（`/sales/rfq?fromEmail=`）已就绪。
 - 报价只做台账金额（PRD P2：不套 PCB 成本公式）；RFQ 接受后不自动置 `WON`（与 Vue/Mock 一致，赢单由商机阶段表达）。
 - `pcb_e2e_j22` 为联调临时库，可随时重建。
-- 下一编号：**J23**（导出与报告）。
+- 下一编号：**J23**（扩展 Analytics 与统计联动）。
 
